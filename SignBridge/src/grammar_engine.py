@@ -40,6 +40,12 @@ class ISLGrammarEngine:
             ("WHERE", "YOU"): "Where are you?",
             ("HOSPITAL", "WHERE"): "Where is the nearest hospital?",
             ("DOCTOR", "WHERE"): "Where can I find a doctor?",
+            ("POLICE", "WHERE"): "Where is the police station?",
+            ("BUS", "WHERE"): "Where is the bus station?",
+            ("BUS", "WHEN"): "When will the bus arrive?",
+            ("POLICE", "HELP"): "Please call the police!",
+            ("POLICE", "NEED"): "I need police assistance.",
+            ("I", "NEED", "POLICE"): "I need police assistance.",
             ("WATER", "WHERE"): "Where can I find drinking water?",
             ("FOOD", "WHERE"): "Where can I find food?",
             ("YOU", "DOCTOR"): "Are you the doctor?",
@@ -47,6 +53,10 @@ class ISLGrammarEngine:
             ("WHAT", "YOU"): "What are you doing?",
             ("YOU", "WHEN"): "When will you come?",
             ("YOU", "WHY"): "Why are you doing that?",
+            ("YES",): "Yes, please.",
+            ("NO",): "No, thank you.",
+            ("YES", "GOOD"): "Yes, that is fine.",
+            ("NO", "STOP"): "No, please stop.",
 
             # --- 3. MEDICAL & EMERGENCY ---
             ("HELP",): "Please help me!",
@@ -469,12 +479,61 @@ class ISLGrammarEngine:
                 "TELUGU": "రేపు బాగుంటుంది.",
                 "TAMIL": "நாளை நன்றாக இருக்கும்."
             },
+            "Where is the police station?": {
+                "HINDI": "पुलिस स्टेशन कहाँ है?",
+                "TELUGU": "పోలీస్ స్టేషన్ ఎక్కడ ఉంది?",
+                "TAMIL": "காவல் நிலையம் எங்கே உள்ளது?"
+            },
+            "Please call the police!": {
+                "HINDI": "कृपया पुलिस को बुलाएँ!",
+                "TELUGU": "దయచేసి పోలీసులను పిలవండి!",
+                "TAMIL": "தயவுசெய்து காவல்துறையை அழையுங்கள்!"
+            },
+            "I need police assistance.": {
+                "HINDI": "मुझे पुलिस की मदद चाहिए।",
+                "TELUGU": "నాకు పోలీసుల సహాయం కావాలి.",
+                "TAMIL": "எனக்கு காவல்துறை உதவி தேவை."
+            },
+            "Where is the bus station?": {
+                "HINDI": "बस स्टैंड कहाँ है?",
+                "TELUGU": "బస్ స్టేషన్ ఎక్కడ ఉంది?",
+                "TAMIL": "பேருந்து நிலையம் எங்கே உள்ளது?"
+            },
+            "When will the bus arrive?": {
+                "HINDI": "बस कब आएगी?",
+                "TELUGU": "బస్సు ఎప్పుడు వస్తుంది?",
+                "TAMIL": "பேருந்து எப்போது வரும்?"
+            },
+            "Yes, please.": {
+                "HINDI": "हाँ, कृपया।",
+                "TELUGU": "అవును, దయచేసి.",
+                "TAMIL": "ஆம், தயவுசெய்து."
+            },
+            "No, thank you.": {
+                "HINDI": "नहीं, धन्यवाद।",
+                "TELUGU": "లేదు, ధన్యవాదాలు.",
+                "TAMIL": "இல்லை, நன்றி."
+            },
+            "Yes, that is fine.": {
+                "HINDI": "हाँ, यह ठीक है।",
+                "TELUGU": "అవును, అది సరే.",
+                "TAMIL": "ஆம், அது சரி."
+            },
+            "No, please stop.": {
+                "HINDI": "नहीं, कृपया रुकें।",
+                "TELUGU": "వద్దు, దయచేసి ఆపండి.",
+                "TAMIL": "வேண்டாம், தயவுசெய்து நிறுத்துங்கள்."
+            },
         }
 
         # Word-level pure script fallback map (ensures 100% pure script for ANY single sign or dynamic sequence)
         self.word_translations = {
             "I":        {"HINDI": "मैं", "TELUGU": "నేను", "TAMIL": "நான்"},
             "YOU":      {"HINDI": "आप", "TELUGU": "మీరు", "TAMIL": "நீங்கள்"},
+            "YES":      {"HINDI": "हाँ", "TELUGU": "అవును", "TAMIL": "ஆம்"},
+            "NO":       {"HINDI": "नहीं", "TELUGU": "కాదు / లేదు", "TAMIL": "இல்லை"},
+            "POLICE":   {"HINDI": "पुलिस", "TELUGU": "పోలీసు", "TAMIL": "காவல்துறை"},
+            "BUS":      {"HINDI": "बस", "TELUGU": "బస్సు", "TAMIL": "பேருந்து"},
             "NAME":     {"HINDI": "नाम", "TELUGU": "పేరు", "TAMIL": "பெயர்"},
             "HOW":      {"HINDI": "कैसे", "TELUGU": "ఎలా", "TAMIL": "எப்படி"},
             "PLEASE":   {"HINDI": "कृपया", "TELUGU": "దయచేసి", "TAMIL": "தயவுசெய்து"},
@@ -603,6 +662,14 @@ class ISLGrammarEngine:
                 return "I need my medicine.", "Medical request sign"
             if word == "STOP":
                 return "Please stop.", "Command sign"
+            if word == "POLICE":
+                return "I need police assistance.", "Public safety sign"
+            if word == "BUS":
+                return "Where is the bus station?", "Public transit inquiry"
+            if word == "YES":
+                return "Yes, please.", "Affirmative response"
+            if word == "NO":
+                return "No, thank you.", "Negative response"
             if word == "THANK YOU":
                 return "Thank you very much.", "Politeness sign"
             if word == "PLEASE":

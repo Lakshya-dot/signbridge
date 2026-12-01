@@ -304,9 +304,12 @@ class FeatureEngine:
                 if inter_wrist >= 0.16:
                     return "WHERE", 0.95
 
-            # 6. EMERGENCY: Both fists shaking apart near upper chest/shoulders
-            if sum(l_ext) <= 1 and sum(r_ext) <= 1 and inter_wrist > 0.30 and l_pts[0][1] < nose_y + 0.22:
-                return "EMERGENCY", 0.92
+            # 6. BUS (both fists steering wheel wide at chest) vs EMERGENCY (both fists higher/wide)
+            if sum(l_ext) <= 1 and sum(r_ext) <= 1 and inter_wrist > 0.24:
+                if l_pts[0][1] < nose_y + 0.16:
+                    return "EMERGENCY", 0.91
+                if abs(l_pts[0][1] - r_pts[0][1]) < 0.08:
+                    return "BUS", 0.88
 
             # Let trained ML classifier resolve all other two-handed poses
             return "IDLE", 0.0
@@ -321,48 +324,54 @@ class FeatureEngine:
         index_tip = active_pts[8]
         index_mcp = active_pts[5]
 
+        # Ignore relaxed hand hanging near bottom edge of frame
+        if wrist_y > 0.78:
+            return "IDLE", 0.0
+
         # 1. Thumbs-Up / Thumbs-Down: Only Thumb extended -> GOOD / BAD
         is_thumb_only = active_ext[0] and not active_ext[1] and not active_ext[2] and not active_ext[3] and not active_ext[4]
         if is_thumb_only:
             thumb_tip = active_pts[4]
             thumb_mcp = active_pts[2]
-            if thumb_tip[1] < thumb_mcp[1]:
-                return "GOOD", 0.96
-            return "BAD", 0.94
+            if thumb_tip[1] < thumb_mcp[1] - 0.015:
+                return "GOOD", 0.95
+            if thumb_tip[1] > thumb_mcp[1] + 0.015:
+                return "BAD", 0.94
 
         # 2. Y-Hand (Thumb + Pinky extended) -> WHY
         if active_ext[0] and active_ext[4] and not active_ext[1] and not active_ext[2] and not active_ext[3]:
-            return "WHY", 0.94
+            return "WHY", 0.93
 
-        # 3. WATER: 3 middle fingers extended [Index, Middle, Ring]
-        if active_ext[1] and active_ext[2] and active_ext[3] and not active_ext[4]:
-            return "WATER", 0.93
+        # 3. WATER: Strictly 3 middle fingers extended, thumb & pinky curled
+        if not active_ext[0] and active_ext[1] and active_ext[2] and active_ext[3] and not active_ext[4]:
+            return "WATER", 0.91
 
         # 4. Pointing signs: Only Index Finger extended
         is_index_only = active_ext[1] and not active_ext[2] and not active_ext[3] and not active_ext[4]
         if is_index_only:
             if wrist_y < nose_y + 0.04:
-                return "SICK", 0.93
+                return "SICK", 0.92
 
             is_pointing_to_self = (
                 (index_tip[1] > index_mcp[1] - 0.02 and abs(index_tip[0] - 0.5) < 0.22) or
                 (index_tip[2] > wrist_z - 0.01)
             )
             if is_pointing_to_self:
-                return "I", 0.95
-            return "YOU", 0.95
+                return "I", 0.94
+            return "YOU", 0.94
 
-        # 5. Open Palm (>= 4 fingers extended): FEVER / THANK YOU / PLEASE / STOP / WHAT
+        # 5. Open Palm (>= 4 fingers extended): POLICE / FEVER / PLEASE / STOP / WHAT
         if sum(active_ext) >= 4:
+            # POLICE: Right hand tapping left shoulder badge
+            if has_r and active_pts[0][0] < 0.43 and nose_y + 0.05 < wrist_y < nose_y + 0.24:
+                return "POLICE", 0.91
             if wrist_y < nose_y + 0.01 and abs(active_pts[9][0] - 0.5) < 0.20:
-                return "FEVER", 0.93
-            if wrist_y < nose_y + 0.14 and active_pts[8][2] < wrist_z - 0.02:
-                return "THANK YOU", 0.91
-            if abs(active_pts[9][0] - 0.5) < 0.14 and wrist_y > nose_y + 0.15:
-                return "PLEASE", 0.90
-            if index_tip[1] < wrist_y - 0.14:
-                return "STOP", 0.91
-            return "WHAT", 0.89
+                return "FEVER", 0.92
+            if abs(active_pts[9][0] - 0.5) < 0.13 and wrist_y > nose_y + 0.16:
+                return "PLEASE", 0.89
+            # STOP requires upright flat vertical palm pushed outward
+            if index_tip[1] < wrist_y - 0.16 and wrist_z < -0.08:
+                return "STOP", 0.89
 
-        # Let trained ML classifier resolve subtle handshapes (FOOD, WANT, NEED, TOMORROW, etc.)
+        # Let trained ML classifier resolve all other handshapes cleanly
         return "IDLE", 0.0

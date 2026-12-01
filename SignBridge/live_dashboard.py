@@ -29,7 +29,7 @@ from SignBridge.src.tts_speaker import TextToSpeechSpeaker
 from SignBridge.src.speech_listener import SpeechListener
 
 class SignBridgeDashboard:
-    def __init__(self, models_dir: str = "SignBridge/models", confidence_threshold: float = 0.50):
+    def __init__(self, models_dir: str = "SignBridge/models", confidence_threshold: float = 0.62):
         self.models_dir = models_dir
         self.tau = confidence_threshold
         
@@ -86,26 +86,32 @@ class SignBridgeDashboard:
         self.tutor_success_time = 0.0
 
         # Sequence Buffers and State
-        self.frame_buffer = deque(maxlen=4)
+        self.frame_buffer = deque(maxlen=5)
         self.gloss_sequence = []
         self.english_translation = "Ready. Begin signing..."
         self.regional_translation = ""
         self.current_rule = "Awaiting input"
         
-        # Smart Time-Based Hold-to-Commit & Anti-Spam Machine (FPS-independent!)
-        self.hold_duration = 0.35        # Steady 0.35s hold to commit a sign
-        self.cooldown_duration = 0.60    # 0.60s refractory pause between committed signs
-        self.hold_miss_grace = 0.14      # Tolerate brief 1-frame flicker without resetting hold
+        # Smart Time-Based Hold-to-Commit & Anti-Spam Machine (0.85s Hold + 1.2s Cooldown Gap)
+        self.hold_duration = 0.85        # Steady 0.85s hold until bar turns 100% green
+        self.cooldown_duration = 1.20    # 1.20s refractory gap to change into next sign cleanly
+        self.hold_miss_grace = 0.16      # Tolerate brief 1-frame flicker without resetting hold
         self.hold_start_time = 0.0
         self.last_hold_match_time = 0.0
         self.cooldown_until = 0.0
-        self.min_hold_frames = 10
+        self.min_hold_frames = 12
         self.sign_hold_frames = 0
         self.current_holding_sign = None
         self.locked_sign = None
         self.locked_display_time = 0.0
         self.cooldown_frames = 0
         self.post_commit_cooldown = 20
+
+        # Kinematic Motion-Stability Gate (prevents false commits while raising/moving hands)
+        self._prev_left_wrist = None
+        self._prev_right_wrist = None
+        self.is_moving = False
+        self.max_steady_speed = 0.028
 
         # Hand presence memory
         self.recent_two_hands_until = 0.0
@@ -178,13 +184,21 @@ class SignBridgeDashboard:
     def get_telemetry(self) -> dict:
         now = time.time()
         in_cd = now < self.cooldown_until
-        if not in_cd and self.current_holding_sign and self.hold_start_time > 0.0:
+        cd_rem = round(max(0.0, self.cooldown_until - now), 1) if in_cd else 0.0
+        if not in_cd and not self.is_moving and self.current_holding_sign and self.hold_start_time > 0.0:
             hold_pct = int(min(1.0, max(0.0, (now - self.hold_start_time) / self.hold_duration)) * 100)
         else:
             hold_pct = 0
+
+        model_desc = (
+            "Random Forest (150 Trees · Gini Split · 98.5% Test Acc · ~1.3ms)"
+            if self.active_model_name == "Random Forest"
+            else "SVM (RBF Kernel · High-Margin Hyperplane · 98.2% Test Acc · ~3.3ms)"
+        )
         return {
             "fps": round(self.fps, 1),
             "active_model": self.active_model_name,
+            "active_model_desc": model_desc,
             "current_lang": self.current_lang,
             "mode": self.mode,
             "gloss_sequence": list(self.gloss_sequence),
@@ -195,6 +209,8 @@ class SignBridgeDashboard:
             "is_listening": self.is_listening,
             "hold_pct": hold_pct,
             "in_cooldown": in_cd,
+            "cooldown_remaining": cd_rem,
+            "is_moving": self.is_moving,
             "current_holding_sign": self.current_holding_sign or "IDLE",
             "active_pred_sign": getattr(self, "active_display_status", "IDLE"),
             "confidence": round(getattr(self, "active_confidence", 0.0) * 100, 1),
@@ -278,30 +294,61 @@ class SignBridgeDashboard:
         """Starts asynchronous microphone listening for the hearing person's response."""
         self.speech_listener.start_listening_once()
 
-    def export_session_log(self):
-        """Exports the complete dialogue transcript and clinical triage intake summary."""
-        timestamp_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        log_filename = "SignBridge_Session_Log.txt"
-        
-        with open(log_filename, "a", encoding="utf-8") as f:
-            f.write(f"\n{'='*70}\n")
-            f.write(f"SIGNBRIDGE ASSISTIVE SESSION REPORT\n")
-            f.write(f"Timestamp: {timestamp_str}\n")
-            f.write(f"Active Language: {self.current_lang}\n")
-            f.write(f"Active Classifier: {self.active_model_name}\n")
-            f.write(f"{'-'*70}\n")
-            f.write("CONVERSATION LOG (BIDIRECTIONAL):\n")
+    def save_named_conversation(self, custom_name: str = "Conversation") -> str:
+        """Saves the full bidirectional conversation to saved_conversations/<Name>_<Timestamp>.txt."""
+        import re
+        save_dir = "saved_conversations"
+        os.makedirs(save_dir, exist_ok=True)
+        safe_name = re.sub(r'[^A-Za-z0-9_\- ]+', '', (custom_name or "Conversation")).strip().replace(" ", "_")
+        if not safe_name:
+            safe_name = "Conversation"
+        ts_file = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        ts_human = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        filepath = os.path.join(save_dir, f"{safe_name}_{ts_file}.txt")
+
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write("=" * 70 + "\n")
+            f.write(f"SIGNBRIDGE CONVERSATION RECORD: {safe_name}\n")
+            f.write(f"Saved At       : {ts_human}\n")
+            f.write(f"Language Mode  : {self.current_lang}\n")
+            f.write(f"ML Classifier  : {self.active_model_name}\n")
+            f.write("-" * 70 + "\n")
+            f.write("TWO-WAY CONVERSATION TRANSCRIPT:\n\n")
+            if not self.session_log and (not self.english_translation or self.english_translation == "Ready. Begin signing..."):
+                f.write("  (No conversation entries recorded yet.)\n")
             for entry in self.session_log:
                 f.write(f"  [{entry['time']}] {entry['speaker']}: {entry['text']}\n")
             if self.english_translation and self.english_translation != "Ready. Begin signing...":
-                f.write(f"  [{timestamp_str}] DEAF SIGNER (Current): {self.english_translation}\n")
-                if self.regional_translation:
-                    f.write(f"    Regional ({self.current_lang}): {self.regional_translation}\n")
-            f.write(f"{'='*70}\n\n")
+                f.write(f"  [{ts_human}] DEAF SIGNER (Active): {self.english_translation}\n")
+                if self.regional_translation and self.current_lang != "ENGLISH":
+                    f.write(f"      [{self.current_lang}] {self.regional_translation}\n")
+            f.write("\n" + "=" * 70 + "\n")
 
-        self.export_message = f"LOG SAVED: {log_filename}"
+        self.export_message = f"SAVED: {os.path.basename(filepath)}"
         self.export_display_time = time.time()
-        self.tts.speak("Session log exported successfully.")
+        return filepath
+
+    def list_saved_conversations(self) -> list:
+        """Returns list of previously saved timestamped conversations."""
+        save_dir = "saved_conversations"
+        if not os.path.exists(save_dir):
+            return []
+        files = sorted(
+            [f for f in os.listdir(save_dir) if f.endswith(".txt")],
+            key=lambda x: os.path.getmtime(os.path.join(save_dir, x)),
+            reverse=True
+        )
+        out = []
+        for fn in files[:20]:
+            full = os.path.join(save_dir, fn)
+            with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read()
+            out.append({"filename": fn, "content": content})
+        return out
+
+    def export_session_log(self):
+        """Exports the complete dialogue transcript and clinical triage intake summary."""
+        return self.save_named_conversation("SignBridge_Session")
 
     def _update_translations(self):
         if self.gloss_sequence:
@@ -367,6 +414,26 @@ class SignBridgeDashboard:
             self.recent_two_hands_until = curr_time + 0.65
         two_hand_grace = curr_time < self.recent_two_hands_until
 
+        # Kinematic Motion-Stability Gate: check wrist displacement between frames
+        max_speed = 0.0
+        if has_l:
+            lw = data["left_hand"][0][:2]
+            if self._prev_left_wrist is not None:
+                max_speed = max(max_speed, float(np.linalg.norm(lw - self._prev_left_wrist)))
+            self._prev_left_wrist = lw.copy()
+        else:
+            self._prev_left_wrist = None
+
+        if has_r:
+            rw = data["right_hand"][0][:2]
+            if self._prev_right_wrist is not None:
+                max_speed = max(max_speed, float(np.linalg.norm(rw - self._prev_right_wrist)))
+            self._prev_right_wrist = rw.copy()
+        else:
+            self._prev_right_wrist = None
+
+        self.is_moving = has_hands and (max_speed > self.max_steady_speed)
+
         current_pred_sign = "IDLE"
         display_status = "IDLE"
         confidence = 0.0
@@ -386,15 +453,14 @@ class SignBridgeDashboard:
             # Bimanual Disambiguation & Directional Guard
             if kin_sign == "WHAT" and two_hand_grace:
                 kin_conf = 0.45
-            if ml_sign == "WHAT" and two_hand_grace and ml_conf < 0.75:
+            if ml_sign == "WHAT" and two_hand_grace and ml_conf < 0.78:
                 ml_conf *= 0.65
 
-            # ML-First Ensemble Decision (Trained Classifier leads; kinematics break ties & boost)
+            # ML-First Ensemble Decision
             if ml_sign in ("I", "YOU") and kin_sign in ("I", "YOU") and kin_conf >= 0.90:
-                # Use 3D depth/pointing vector to cleanly separate chest-pointing 'I' vs camera-pointing 'YOU'
                 best_sign = kin_sign
                 confidence = max(ml_conf, kin_conf)
-            elif ml_sign != "IDLE" and ml_conf >= 0.55:
+            elif ml_sign != "IDLE" and ml_conf >= 0.60:
                 best_sign = ml_sign
                 confidence = min(0.99, ml_conf + (0.06 if kin_sign == ml_sign else 0.0))
             elif kin_conf >= 0.92 and kin_sign != "IDLE":
@@ -407,32 +473,38 @@ class SignBridgeDashboard:
                 best_sign = kin_sign
                 confidence = kin_conf
 
-            # Top 5 candidate probabilities for live telemetry
+            # Top 5 candidate probabilities for live ML telemetry
             top_indices = np.argsort(probs)[::-1][:5]
             self.top5_predictions = [
                 {"sign": self.classes[i], "prob": round(float(probs[i]), 3)}
                 for i in top_indices
             ]
 
-            if confidence >= self.tau and best_sign != "IDLE":
+            if self.is_moving:
+                # Reject fast hand transition motion so intermediate poses never trigger signs
+                self.frame_buffer.clear()
+                current_pred_sign = "UNCERTAIN"
+                display_status = "MOVING (Hold still)"
+            elif confidence >= self.tau and best_sign != "IDLE":
                 self.frame_buffer.append((best_sign, confidence))
-                # Temporal majority vote smoothing over recent frames
+                # Strict temporal majority vote (need >= 3 consistent frames in window of 5)
                 counts = Counter(item[0] for item in self.frame_buffer)
                 smoothed_sign, freq = counts.most_common(1)[0]
-                if freq >= 2 or len(self.frame_buffer) == 1:
+                if freq >= 3:
                     avg_conf = float(np.mean([c for s, c in self.frame_buffer if s == smoothed_sign]))
                     current_pred_sign = smoothed_sign
                     display_status = smoothed_sign
                     confidence = max(confidence, avg_conf) if smoothed_sign == best_sign else avg_conf
                 else:
-                    current_pred_sign = best_sign
-                    display_status = best_sign
+                    current_pred_sign = "UNCERTAIN"
+                    display_status = f"Stabilizing ({best_sign})..."
             else:
                 self.frame_buffer.append(("UNCERTAIN", confidence))
                 current_pred_sign = "UNCERTAIN"
                 display_status = f"{best_sign}?" if best_sign != "IDLE" else "UNCERTAIN"
         else:
             self.frame_buffer.clear()
+            self.is_moving = False
             current_pred_sign = "IDLE"
             display_status = "IDLE"
             self.top5_predictions = []

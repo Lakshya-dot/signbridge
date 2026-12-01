@@ -61,11 +61,11 @@ def train_and_evaluate(dataset_path: str = "SignBridge/data/dataset.npz", output
     with open(os.path.join(output_dir, "classes.json"), "w") as f:
         json.dump(classes, f, indent=2)
 
-    # 4. Models Configuration (Optimized for speed and high precision)
+    # 4. Models Configuration (Optimized for high accuracy & sub-5ms CPU latency)
     models = {
-        "Random Forest": RandomForestClassifier(n_estimators=120, max_depth=16, random_state=42, n_jobs=-1),
-        "SVM (RBF Kernel)": SVC(C=5.0, kernel='rbf', gamma='scale', probability=True, random_state=42),
-        "MLP Classifier": MLPClassifier(hidden_layer_sizes=(128, 64), max_iter=250, random_state=42)
+        "Random Forest": RandomForestClassifier(n_estimators=150, max_depth=18, random_state=42, n_jobs=-1),
+        "SVM (RBF Kernel)": SVC(C=10.0, kernel='rbf', gamma='scale', probability=True, random_state=42),
+        "MLP Classifier": MLPClassifier(hidden_layer_sizes=(128, 64), max_iter=300, random_state=42)
     }
 
     results = {}
@@ -80,7 +80,7 @@ def train_and_evaluate(dataset_path: str = "SignBridge/data/dataset.npz", output
         
         # Fast CV scoring (using non-probabilistic fast mode for SVM CV)
         if name == "SVM (RBF Kernel)":
-            fast_svm = SVC(C=5.0, kernel='rbf', gamma='scale', random_state=42)
+            fast_svm = SVC(C=10.0, kernel='rbf', gamma='scale', random_state=42)
             cv_scores = cross_val_score(fast_svm, X_train_scaled, y_train, cv=3, scoring='accuracy', n_jobs=-1)
         else:
             cv_scores = cross_val_score(model, X_train_scaled, y_train, cv=cv, scoring='accuracy', n_jobs=-1)
@@ -131,7 +131,7 @@ def train_and_evaluate(dataset_path: str = "SignBridge/data/dataset.npz", output
     plt.xticks(x, model_names, fontweight='bold', fontsize=11)
     plt.ylim(0.0, 1.05)
     plt.ylabel('Score (0.0 - 1.0)', fontweight='bold', fontsize=11)
-    plt.title('SignBridge 32-Class Model Performance Comparison', fontsize=13, fontweight='bold', pad=15)
+    plt.title(f'SignBridge {len(classes)}-Class Model Performance Comparison', fontsize=13, fontweight='bold', pad=15)
     plt.grid(axis='y', linestyle='--', alpha=0.5)
     plt.legend(loc='lower right', fontsize=10)
     for i in range(len(model_names)):
@@ -150,7 +150,7 @@ def train_and_evaluate(dataset_path: str = "SignBridge/data/dataset.npz", output
     plt.figure(figsize=(15, 13), dpi=300)
     sns.heatmap(cm, annot=True, fmt='d', cmap='Blues',
                 xticklabels=classes, yticklabels=classes, cbar=False)
-    plt.title(f'SignBridge {best_model_name} Confusion Matrix (32 Classes)', fontsize=15, fontweight='bold', pad=15)
+    plt.title(f'SignBridge {best_model_name} Confusion Matrix ({len(classes)} Classes)', fontsize=15, fontweight='bold', pad=15)
     plt.xlabel('Predicted Sign', fontsize=12, fontweight='bold')
     plt.ylabel('Ground Truth Sign', fontsize=12, fontweight='bold')
     plt.xticks(rotation=45, ha='right', fontsize=9.5)
