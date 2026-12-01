@@ -47,13 +47,16 @@ class SignBridgeDashboard:
         
         self.scaler = joblib.load(scaler_path)
         self.rf_model = joblib.load(rf_path)
+        if hasattr(self.rf_model, "n_jobs"):
+            self.rf_model.n_jobs = 1
+        self._rf_trees = [est.tree_ for est in self.rf_model.estimators_] if hasattr(self.rf_model, "estimators_") else None
         self.svm_model = joblib.load(svm_path) if os.path.exists(svm_path) else self.rf_model
         
         self.active_model_name = "Random Forest"
         self.active_model = self.rf_model
 
         # Core Engines
-        self.extractor = LandmarkExtractor(min_detection_confidence=0.45, min_tracking_confidence=0.45)
+        self.extractor = LandmarkExtractor(min_detection_confidence=0.45, min_tracking_confidence=0.45, running_mode="VIDEO", pose_interval=6)
         self.feature_engine = FeatureEngine()
         self.grammar_engine = ISLGrammarEngine()
         self.tts = TextToSpeechSpeaker(rate=145)
@@ -83,23 +86,29 @@ class SignBridgeDashboard:
         self.tutor_success_time = 0.0
 
         # Sequence Buffers and State
-        self.frame_buffer = deque(maxlen=7)
+        self.frame_buffer = deque(maxlen=4)
         self.gloss_sequence = []
         self.english_translation = "Ready. Begin signing..."
         self.regional_translation = ""
         self.current_rule = "Awaiting input"
         
-        # Smart Hold-to-Commit & Anti-Spam Machine
-        self.min_hold_frames = 10        # Require ~0.35s steady hold to lock
+        # Smart Time-Based Hold-to-Commit & Anti-Spam Machine (FPS-independent!)
+        self.hold_duration = 0.35        # Steady 0.35s hold to commit a sign
+        self.cooldown_duration = 0.60    # 0.60s refractory pause between committed signs
+        self.hold_miss_grace = 0.14      # Tolerate brief 1-frame flicker without resetting hold
+        self.hold_start_time = 0.0
+        self.last_hold_match_time = 0.0
+        self.cooldown_until = 0.0
+        self.min_hold_frames = 10
         self.sign_hold_frames = 0
         self.current_holding_sign = None
         self.locked_sign = None
         self.locked_display_time = 0.0
-        self.cooldown_frames = 0         # Post-commit refractory period (ignores transitions)
-        self.post_commit_cooldown = 22   # ~0.75s cooldown
+        self.cooldown_frames = 0
+        self.post_commit_cooldown = 20
 
         # Hand presence memory
-        self.recent_two_hands = 0
+        self.recent_two_hands_until = 0.0
 
         # Hearing Person Subtitles State (Direction 2: Hearing -> Deaf)
         self.hearing_text = "Press [R] to listen to hearing person's reply"
@@ -132,7 +141,25 @@ class SignBridgeDashboard:
             self._update_translations()
             self.tts.speak(f"Language set to {self.current_lang.capitalize()}")
 
+    def _fast_predict_proba(self, feat_scaled: np.ndarray) -> np.ndarray:
+        """Ultra-fast single-sample probability prediction (~1.3ms for RF vs ~300ms with n_jobs=-1)."""
+        if self.active_model_name == "Random Forest" and self._rf_trees is not None:
+            x32 = feat_scaled.astype(np.float32, copy=False)
+            out = np.zeros(len(self.classes), dtype=np.float64)
+            for tr in self._rf_trees:
+                leaf = tr.apply(x32)[0]
+                v = tr.value[leaf, 0]
+                out += v / v.sum()
+            return out / len(self._rf_trees)
+        return self.active_model.predict_proba(feat_scaled)[0]
+
     def get_telemetry(self) -> dict:
+        now = time.time()
+        in_cd = now < self.cooldown_until
+        if not in_cd and self.current_holding_sign and self.hold_start_time > 0.0:
+            hold_pct = int(min(1.0, max(0.0, (now - self.hold_start_time) / self.hold_duration)) * 100)
+        else:
+            hold_pct = 0
         return {
             "fps": round(self.fps, 1),
             "active_model": self.active_model_name,
@@ -144,8 +171,8 @@ class SignBridgeDashboard:
             "current_rule": self.current_rule,
             "hearing_text": self.hearing_text,
             "is_listening": self.is_listening,
-            "hold_pct": int(min(1.0, self.sign_hold_frames / float(self.min_hold_frames)) * 100),
-            "in_cooldown": self.cooldown_frames > 0,
+            "hold_pct": hold_pct,
+            "in_cooldown": in_cd,
             "current_holding_sign": self.current_holding_sign or "IDLE",
             "active_pred_sign": getattr(self, "active_display_status", "IDLE"),
             "confidence": round(getattr(self, "active_confidence", 0.0) * 100, 1),
@@ -156,7 +183,7 @@ class SignBridgeDashboard:
                 "target": self.tutor_targets[self.tutor_idx] if self.mode == "TUTOR" else "",
                 "instruction": self.tutor_instructions.get(self.tutor_targets[self.tutor_idx], "") if self.mode == "TUTOR" else "",
                 "score": self.tutor_score,
-                "is_success": (time.time() - self.tutor_success_time) < 1.5
+                "is_success": (now - self.tutor_success_time) < 1.5
             },
             "recent_log": self.session_log[-6:] if self.session_log else []
         }
@@ -186,10 +213,14 @@ class SignBridgeDashboard:
 
     def reset_sentence(self):
         self.gloss_sequence.clear()
+        self.frame_buffer.clear()
         self.english_translation = "Ready. Begin signing..."
         self.regional_translation = ""
         self.current_rule = "Buffer cleared"
         self.current_holding_sign = None
+        self.hold_start_time = 0.0
+        self.last_hold_match_time = 0.0
+        self.cooldown_until = 0.0
         self.sign_hold_frames = 0
         self.locked_sign = None
         self.cooldown_frames = 0
@@ -205,7 +236,11 @@ class SignBridgeDashboard:
                 self.english_translation = "Ready. Begin signing..."
                 self.regional_translation = ""
                 self.current_rule = "Buffer empty"
+            self.frame_buffer.clear()
             self.current_holding_sign = None
+            self.hold_start_time = 0.0
+            self.last_hold_match_time = 0.0
+            self.cooldown_until = 0.0
             self.sign_hold_frames = 0
             self.locked_sign = None
             self.cooldown_frames = 0
@@ -299,76 +334,103 @@ class SignBridgeDashboard:
         has_r = data["has_right_hand"]
         has_hands = has_l or has_r
 
-        # Track bimanual grace memory
+        # Track bimanual grace memory (0.65s window so raising 2 hands doesn't misfire 1-hand WHAT)
         if has_l and has_r:
-            self.recent_two_hands = 15
-        elif self.recent_two_hands > 0:
-            self.recent_two_hands -= 1
+            self.recent_two_hands_until = curr_time + 0.65
+        two_hand_grace = curr_time < self.recent_two_hands_until
 
         current_pred_sign = "IDLE"
         display_status = "IDLE"
         confidence = 0.0
 
         if has_hands:
-            # 1. Kinematic signature match
+            # 1. Kinematic anatomical signature match
             kin_sign, kin_conf = self.feature_engine.match_anatomical_signature(data)
 
-            # 2. Machine Learning model prediction
+            # 2. Fast ML Classifier prediction (~1.3ms RF / ~3.3ms SVM)
             feat_vec = self.feature_engine.extract_full_features(data).reshape(1, -1)
             feat_scaled = self.scaler.transform(feat_vec)
-            probs = self.active_model.predict_proba(feat_scaled)[0]
+            probs = self._fast_predict_proba(feat_scaled)
             ml_idx = int(np.argmax(probs))
             ml_conf = float(probs[ml_idx])
             ml_sign = self.classes[ml_idx]
 
-            # Top 5 candidate probabilities for real-time telemetry HUD
+            # Bimanual Disambiguation & Directional Guard
+            if kin_sign == "WHAT" and two_hand_grace:
+                kin_conf = 0.45
+            if ml_sign == "WHAT" and two_hand_grace and ml_conf < 0.75:
+                ml_conf *= 0.65
+
+            # ML-First Ensemble Decision (Trained Classifier leads; kinematics break ties & boost)
+            if ml_sign in ("I", "YOU") and kin_sign in ("I", "YOU") and kin_conf >= 0.90:
+                # Use 3D depth/pointing vector to cleanly separate chest-pointing 'I' vs camera-pointing 'YOU'
+                best_sign = kin_sign
+                confidence = max(ml_conf, kin_conf)
+            elif ml_sign != "IDLE" and ml_conf >= 0.55:
+                best_sign = ml_sign
+                confidence = min(0.99, ml_conf + (0.06 if kin_sign == ml_sign else 0.0))
+            elif kin_conf >= 0.92 and kin_sign != "IDLE":
+                best_sign = kin_sign
+                confidence = kin_conf
+            elif ml_conf >= kin_conf:
+                best_sign = ml_sign
+                confidence = ml_conf
+            else:
+                best_sign = kin_sign
+                confidence = kin_conf
+
+            # Top 5 candidate probabilities for live telemetry
             top_indices = np.argsort(probs)[::-1][:5]
             self.top5_predictions = [
                 {"sign": self.classes[i], "prob": round(float(probs[i]), 3)}
                 for i in top_indices
             ]
 
-            # Bimanual Disambiguation Guard:
-            if kin_sign == "WHAT" and self.recent_two_hands > 0:
-                kin_conf = 0.60
-
-            # Ensemble decision:
-            if kin_conf >= 0.85:
-                best_sign = kin_sign
-                confidence = kin_conf
-            elif ml_conf >= self.tau and ml_sign != "IDLE":
-                best_sign = ml_sign
-                confidence = ml_conf
-            else:
-                best_sign = kin_sign if kin_conf > ml_conf else ml_sign
-                confidence = max(kin_conf, ml_conf)
-
             if confidence >= self.tau and best_sign != "IDLE":
-                current_pred_sign = best_sign
-                display_status = best_sign
+                self.frame_buffer.append((best_sign, confidence))
+                # Temporal majority vote smoothing over recent frames
+                counts = Counter(item[0] for item in self.frame_buffer)
+                smoothed_sign, freq = counts.most_common(1)[0]
+                if freq >= 2 or len(self.frame_buffer) == 1:
+                    avg_conf = float(np.mean([c for s, c in self.frame_buffer if s == smoothed_sign]))
+                    current_pred_sign = smoothed_sign
+                    display_status = smoothed_sign
+                    confidence = max(confidence, avg_conf) if smoothed_sign == best_sign else avg_conf
+                else:
+                    current_pred_sign = best_sign
+                    display_status = best_sign
             else:
+                self.frame_buffer.append(("UNCERTAIN", confidence))
                 current_pred_sign = "UNCERTAIN"
                 display_status = f"{best_sign}?" if best_sign != "IDLE" else "UNCERTAIN"
         else:
+            self.frame_buffer.clear()
             current_pred_sign = "IDLE"
             display_status = "IDLE"
             self.top5_predictions = []
 
-        # Cooldown & Hold-to-Commit Machine
-        if self.cooldown_frames > 0:
-            self.cooldown_frames -= 1
+        # Time-Based Cooldown & Hold-to-Commit State Machine (smooth at any FPS)
+        if curr_time < self.cooldown_until:
+            rem = self.cooldown_until - curr_time
+            self.cooldown_frames = max(1, int(round((rem / self.cooldown_duration) * self.post_commit_cooldown)))
             self.sign_hold_frames = 0
             self.current_holding_sign = None
+            self.hold_start_time = 0.0
         else:
+            self.cooldown_frames = 0
             if current_pred_sign not in ["IDLE", "UNCERTAIN"] and confidence >= self.tau:
                 if current_pred_sign == self.current_holding_sign:
-                    self.sign_hold_frames += 1
+                    self.last_hold_match_time = curr_time
                 else:
                     self.current_holding_sign = current_pred_sign
-                    self.sign_hold_frames = 1
+                    self.hold_start_time = curr_time
+                    self.last_hold_match_time = curr_time
 
-                # Check if hold duration reached (10 frames ~ 0.35s)
-                if self.sign_hold_frames >= self.min_hold_frames:
+                held_elapsed = curr_time - self.hold_start_time
+                self.sign_hold_frames = min(self.min_hold_frames, int(round((held_elapsed / self.hold_duration) * self.min_hold_frames)))
+
+                # Check if steady hold duration reached (0.35s)
+                if held_elapsed >= self.hold_duration:
                     committed_sign = self.current_holding_sign
 
                     if self.mode == "TUTOR":
@@ -376,31 +438,36 @@ class SignBridgeDashboard:
                         if committed_sign == target:
                             self.tutor_score += 10
                             self.tts.speak("Correct! Excellent job.")
-                            self.tutor_success_time = time.time()
+                            self.tutor_success_time = curr_time
                             self.tutor_idx = (self.tutor_idx + 1) % len(self.tutor_targets)
                             self.locked_sign = committed_sign
-                            self.locked_display_time = time.time()
-                            self.cooldown_frames = self.post_commit_cooldown
+                            self.locked_display_time = curr_time
+                            self.cooldown_until = curr_time + self.cooldown_duration
+                            self.hold_start_time = 0.0
                             self.sign_hold_frames = 0
                     else:
                         # Translate Mode Commit
                         if not self.gloss_sequence or self.gloss_sequence[-1] != committed_sign:
                             self.gloss_sequence.append(committed_sign)
                             self._update_translations()
-                            self.last_sign_time = time.time()
+                            self.last_sign_time = curr_time
                             self.has_spoken_current = False
 
                         self.locked_sign = committed_sign
-                        self.locked_display_time = time.time()
-                        self.cooldown_frames = self.post_commit_cooldown
+                        self.locked_display_time = curr_time
+                        self.cooldown_until = curr_time + self.cooldown_duration
+                        self.hold_start_time = 0.0
                         self.sign_hold_frames = 0
             else:
-                if current_pred_sign == "IDLE":
-                    self.sign_hold_frames = max(0, self.sign_hold_frames - 2)
+                # Only reset hold if hand disappeared or diverged beyond brief flicker grace
+                if self.current_holding_sign and (curr_time - self.last_hold_match_time) > self.hold_miss_grace:
+                    self.current_holding_sign = None
+                    self.hold_start_time = 0.0
+                    self.sign_hold_frames = 0
 
         # Auto-speak after pause in Translate mode
         if self.mode == "TRANSLATE" and self.auto_speak_enabled and self.gloss_sequence and not self.has_spoken_current:
-            if (time.time() - self.last_sign_time) > self.idle_timeout and self.cooldown_frames == 0:
+            if (curr_time - self.last_sign_time) > self.idle_timeout and curr_time >= self.cooldown_until:
                 self.speak_current()
 
         # Save telemetry state

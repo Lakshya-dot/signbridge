@@ -29,52 +29,83 @@ app = Flask(__name__)
 # Global Dashboard Instance and Camera Frame Holder
 dashboard = None
 camera_lock = threading.Lock()
+frame_cond = threading.Condition(camera_lock)
 current_frame_bytes = None
+frame_seq_id = 0
 is_running = True
 
 def camera_stream_worker():
-    global current_frame_bytes, is_running, dashboard
+    global current_frame_bytes, frame_seq_id, is_running, dashboard
     cap = cv2.VideoCapture(0)
     if not cap.isOpened():
         print("[SignBridge Web] Error: Camera 0 could not be opened.")
         return
 
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    cap.set(cv2.CAP_PROP_FPS, 30)
 
-    print("[SignBridge Web] Clean camera streaming pipeline initialized (Zero OpenCV overlay).")
+    # Async frame grabber so cap.read() never blocks MediaPipe/ML inference
+    latest_raw = {"frame": None, "seq": 0}
+    raw_cond = threading.Condition()
+
+    def _grab_loop():
+        while is_running and cap.isOpened():
+            ret, frm = cap.read()
+            if ret:
+                with raw_cond:
+                    latest_raw["frame"] = frm
+                    latest_raw["seq"] += 1
+                    raw_cond.notify()
+            else:
+                time.sleep(0.01)
+
+    grab_thread = threading.Thread(target=_grab_loop, daemon=True)
+    grab_thread.start()
+
+    print("[SignBridge Web] Async High-FPS camera streaming pipeline initialized.")
+    last_grabbed_seq = 0
 
     while is_running and cap.isOpened():
-        ret, frame = cap.read()
-        if not ret:
-            time.sleep(0.01)
-            continue
+        with raw_cond:
+            if latest_raw["seq"] == last_grabbed_seq:
+                raw_cond.wait(timeout=0.1)
+            if latest_raw["seq"] == last_grabbed_seq or latest_raw["frame"] is None:
+                continue
+            frame = latest_raw["frame"]
+            last_grabbed_seq = latest_raw["seq"]
 
         frame = cv2.flip(frame, 1)  # Mirror view
-        # IMPORTANT: render_opencv_hud=False ensures clean video without small pixelated text!
         annotated = dashboard.process_frame(frame, render_opencv_hud=False)
 
-        # Encode frame as JPEG
-        ret, buffer = cv2.imencode('.jpg', annotated, [cv2.IMWRITE_JPEG_QUALITY, 88])
-        if ret:
-            with camera_lock:
-                current_frame_bytes = buffer.tobytes()
+        # Downscale to 960x540 (16:9 HD) for ~4ms fast MJPEG encoding & low latency
+        if annotated.shape[1] > 960:
+            annotated = cv2.resize(annotated, (960, 540), interpolation=cv2.INTER_AREA)
 
-        # Slight pause to yield GIL and maintain smooth ~30 FPS
-        time.sleep(0.005)
+        ret, buffer = cv2.imencode('.jpg', annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
+        if ret:
+            with frame_cond:
+                current_frame_bytes = buffer.tobytes()
+                frame_seq_id += 1
+                frame_cond.notify_all()
 
     cap.release()
     print("[SignBridge Web] Camera stream closed.")
 
 def generate_mjpeg():
-    global current_frame_bytes
+    global current_frame_bytes, frame_seq_id
+    last_id = -1
     while is_running:
-        with camera_lock:
+        with frame_cond:
+            if frame_seq_id == last_id:
+                frame_cond.wait(timeout=0.1)
+            if frame_seq_id == last_id or current_frame_bytes is None:
+                continue
             frame_data = current_frame_bytes
-        if frame_data is not None:
-            yield (b'--frame\r\n'
-                   b'Content-Type: image/jpeg\r\n\r\n' + frame_data + b'\r\n')
-        time.sleep(0.03)
+            last_id = frame_seq_id
+        yield (b'--frame\r\n'
+               b'Content-Type: image/jpeg\r\n\r\n' + frame_data + b'\r\n')
 
 # ----------------- MODERN AESTHETIC FLOWY HTML -----------------
 HTML_PAGE = """<!DOCTYPE html>
@@ -1386,40 +1417,39 @@ HTML_PAGE = """<!DOCTYPE html>
             window.location.href = '/api/download_log';
         }
 
-        // 32-Class ISL Clinical Dictionary
+        // 32-Class ISL Clinical Dictionary (Synced with classes.json)
         const DICTIONARY_ITEMS = [
             { name: "HELP", tag: "2-Hand · Contact", desc: "Rest right fist on top of flat left palm. Core emergency sign." },
             { name: "HOSPITAL", tag: "2-Hand · Precision", desc: "Cross extended index fingers into a plus sign (+)." },
             { name: "DOCTOR", tag: "2-Hand · Relational", desc: "Tap right index & middle fingers onto left wrist (checking pulse)." },
-            { name: "FEVER", tag: "1-Hand · Facial", desc: "Place back of open right hand onto forehead." },
-            { name: "SICK", tag: "1-Hand · Deictic", desc: "Touch temple / forehead with extended right finger." },
+            { name: "EMERGENCY", tag: "2-Hand · Urgent", desc: "Wave both fists/hands rapidly across upper chest." },
+            { name: "FEVER", tag: "1-Hand · Forehead", desc: "Place back of open right hand onto forehead." },
+            { name: "SICK", tag: "1-Hand · Temple", desc: "Touch forehead / temple with extended index finger." },
+            { name: "PAIN", tag: "2-Hand · Motion", desc: "Point both index fingers toward each other near chest." },
+            { name: "TIRED", tag: "2-Hand · Posture", desc: "Both curved hands drooping downward on chest." },
             { name: "MEDICINE", tag: "2-Hand · Contact", desc: "Rub right thumb in circular grinding motion across flat left palm." },
-            { name: "PAIN", tag: "2-Hand · Motion", desc: "Point both index fingers toward each other with twisting wrist motion." },
-            { name: "EMERGENCY", tag: "2-Hand · Urgent", desc: "Wave both open hands rapidly horizontally across upper chest." },
-            { name: "YOU", tag: "1-Hand · Directional", desc: "Point right index finger directly forward toward camera." },
-            { name: "I", tag: "1-Hand · Inward", desc: "Point right index finger inward touching center of sternum/chest." },
-            { name: "WHERE", tag: "2-Hand · Spatial", desc: "Raise both open hands side-by-side with palms facing upwards." },
-            { name: "WHAT", tag: "1-Hand · Query", desc: "Open single hand facing up with gently curved fingers." },
+            { name: "YOU", tag: "1-Hand · Forward", desc: "Point right index finger directly forward toward camera." },
+            { name: "I", tag: "1-Hand · Inward", desc: "Point right index finger inward touching center of chest." },
+            { name: "NAME", tag: "2-Hand · Tap", desc: "Tap extended index and middle fingers together." },
+            { name: "NICE", tag: "2-Hand · Slide", desc: "Slide flat right palm smoothly over flat left palm." },
+            { name: "MEET", tag: "2-Hand · Interaction", desc: "Bring both upright index fingers together until knuckles touch." },
+            { name: "WHERE", tag: "2-Hand · Spatial", desc: "Raise both open hands side-by-side with palms facing upward." },
+            { name: "WHAT", tag: "1-Hand · Query", desc: "Open single hand facing up at chest level." },
+            { name: "WHEN", tag: "2-Hand · Query", desc: "Touch left and right index fingertips together horizontally." },
+            { name: "WHY", tag: "1-Hand · Y-Hand", desc: "Form 'Y' hand (thumb + pinky extended) near temple/chest." },
+            { name: "HOW", tag: "2-Hand · Method", desc: "Roll both curved hands upward/forward side-by-side." },
             { name: "GOOD", tag: "1-Hand · Approval", desc: "Clear upright thumbs-up at chest level." },
             { name: "BAD", tag: "1-Hand · Disapproval", desc: "Thumbs-down gesture at chest level." },
-            { name: "WATER", tag: "1-Hand · Survival", desc: "Form 'W' shape (3 fingers raised) and tap near chin." },
-            { name: "FOOD", tag: "1-Hand · Daily", desc: "Touch all fingertips together and tap near mouth." },
-            { name: "EAT", tag: "1-Hand · Action", desc: "Repetitive motion bringing fingertips toward mouth." },
-            { name: "SLEEP", tag: "2-Hand · Posture", desc: "Place both flat palms together beside tilted head." },
-            { name: "TODAY", tag: "2-Hand · Temporal", desc: "Form 'Y' hands (thumb+pinky) or drop palms low near chest." },
-            { name: "TOMORROW", tag: "1-Hand · Forward", desc: "Touch thumb to cheek and rotate hand forward." },
-            { name: "MEET", tag: "2-Hand · Interaction", desc: "Bring both upright index fingers together until knuckles touch." },
-            { name: "THANK YOU", tag: "1-Hand · Politeness", desc: "Touch flat fingers to chin and move hand forward smoothly." },
-            { name: "PLEASE", tag: "1-Hand · Courtesy", desc: "Circular rubbing motion with flat palm over chest." },
-            { name: "STOP", tag: "2-Hand · Cessation", desc: "Chop edge of right hand down onto flat open left palm." },
-            { name: "NEED", tag: "1-Hand · Request", desc: "Bent index finger hooked downward repeatedly." },
-            { name: "WANT", tag: "2-Hand · Desire", desc: "Both cupped hands pulling inward toward chest." },
-            { name: "HAPPY", tag: "2-Hand · Emotion", desc: "Brush both flat hands upward on chest twice." },
-            { name: "SAD", tag: "1-Hand · Emotion", desc: "Drop open hand slowly down in front of face." },
-            { name: "HOT", tag: "1-Hand · Sensory", desc: "Claw hand near mouth rotated outward." },
-            { name: "COLD", tag: "2-Hand · Sensory", desc: "Both fists shaking near chest as if shivering." },
-            { name: "WHY", tag: "1-Hand · Wh-Inquiry", desc: "Touch forehead and pull down into 'Y' hand shape." },
-            { name: "HOW", tag: "2-Hand · Method", desc: "Roll both curved hands outward from palms-down to palms-up." }
+            { name: "HAPPY", tag: "2-Hand · Emotion", desc: "Brush both flat palms upward on chest." },
+            { name: "WATER", tag: "1-Hand · Survival", desc: "Raise 3 middle fingers ('W' shape) near chin." },
+            { name: "FOOD", tag: "1-Hand · Daily", desc: "Bring pinched fingers toward mouth/lips." },
+            { name: "WANT", tag: "1-Hand · Desire", desc: "Curled fist/claw hand pulling inward at chest." },
+            { name: "NEED", tag: "1-Hand · Request", desc: "Bent index finger hooked downward." },
+            { name: "PLEASE", tag: "1-Hand · Courtesy", desc: "Place flat open palm centered over chest." },
+            { name: "THANK YOU", tag: "1-Hand · Politeness", desc: "Touch flat hand to chin and move forward smoothly." },
+            { name: "TODAY", tag: "2-Hand · Temporal", desc: "Both 'Y' hands OR both open palms facing downward." },
+            { name: "TOMORROW", tag: "1-Hand · Forward", desc: "Touch thumb to cheek and rotate forward." },
+            { name: "STOP", tag: "1-Hand · Command", desc: "Hold vertical open palm upright facing outward." }
         ];
 
         function openDictionaryModal() {

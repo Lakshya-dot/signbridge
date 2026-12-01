@@ -51,10 +51,10 @@ class FeatureEngine:
         """
         Determines whether each of the 5 fingers is extended (True) or curled (False).
         Order: [Thumb, Index, Middle, Ring, Pinky]
-        Uses anatomically invariant MCP-relative extension ratio:
-        ||P_tip - P_mcp|| / ||P_pip - P_mcp||.
-        This correctly detects extension regardless of pointing direction
-        (e.g. pointing inward towards chest for 'I', or forward for 'YOU').
+        Uses collinear straightness ratio:
+        ||P_tip - P_mcp|| / (||P_pip - P_mcp|| + ||P_tip - P_pip||) > 0.84
+        which accurately separates straight fingers (~0.95-1.0) from 90-degree bent/curled fingers (~0.45-0.75)
+        regardless of 3D pointing direction.
         """
         finger_indices = [
             (4, 3, 2),    # Thumb: tip=4, ip=3, mcp=2
@@ -65,19 +65,32 @@ class FeatureEngine:
         ]
         wrist = landmarks_21x3[0]
         states = []
-        for tip_idx, pip_idx, mcp_idx in finger_indices:
+        for idx, (tip_idx, pip_idx, mcp_idx) in enumerate(finger_indices):
             p_tip = landmarks_21x3[tip_idx]
             p_pip = landmarks_21x3[pip_idx]
             p_mcp = landmarks_21x3[mcp_idx]
 
             d_tip_mcp = float(np.linalg.norm(p_tip - p_mcp))
             d_pip_mcp = float(np.linalg.norm(p_pip - p_mcp))
+            d_tip_pip = float(np.linalg.norm(p_tip - p_pip))
+            straightness = d_tip_mcp / (d_pip_mcp + d_tip_pip + 1e-6)
 
             d_tip_wrist = float(np.linalg.norm(p_tip - wrist))
             d_mcp_wrist = float(np.linalg.norm(p_mcp - wrist))
 
-            # Extended if finger segments are uncurled
-            is_ext = (d_tip_mcp > 1.30 * (d_pip_mcp + 1e-6)) or (d_tip_wrist > 1.18 * (d_mcp_wrist + 1e-6))
+            if idx == 0:
+                # Thumb bends less sharply; check straightness and outward span from pinky MCP
+                d_thumb_pinky = float(np.linalg.norm(p_tip - landmarks_21x3[17]))
+                palm_w = float(np.linalg.norm(landmarks_21x3[5] - landmarks_21x3[17])) + 1e-6
+                is_ext = (straightness > 0.84) and (d_tip_mcp > 1.35 * d_pip_mcp) and (d_thumb_pinky > 0.85 * palm_w or d_tip_wrist > 1.40 * d_mcp_wrist)
+            elif idx == 1:
+                # Index finger: allow inward chest pointing ('I') via straightness, or clear wrist extension
+                is_ext = (straightness > 0.85) and (d_tip_mcp > 1.45 * (d_pip_mcp + 1e-6)) and (
+                    d_tip_wrist > 1.28 * (d_mcp_wrist + 1e-6) or p_tip[2] > landmarks_21x3[0][2] - 0.01
+                )
+            else:
+                # Middle, Ring, Pinky: must be both straight and extended beyond MCP
+                is_ext = (straightness > 0.85) and (d_tip_mcp > 1.45 * (d_pip_mcp + 1e-6)) and (d_tip_wrist > 1.32 * (d_mcp_wrist + 1e-6))
             states.append(bool(is_ext))
         return states
 
@@ -222,8 +235,8 @@ class FeatureEngine:
     def match_anatomical_signature(self, raw_data: Dict[str, Any]) -> Tuple[str, float]:
         """
         High-precision kinematic signature matcher.
-        Instantly identifies unambiguous canonical ISL hand formations.
-        Returns: (candidate_sign, confidence_score)
+        Identifies unambiguous canonical ISL hand formations strictly within the 32 trained classes.
+        Returns ("IDLE", 0.0) when ambiguous so the trained ML classifier decides.
         """
         has_l = raw_data.get("has_left_hand", False)
         has_r = raw_data.get("has_right_hand", False)
@@ -233,179 +246,123 @@ class FeatureEngine:
         l_pts = raw_data.get("left_hand", np.zeros((21, 3)))
         r_pts = raw_data.get("right_hand", np.zeros((21, 3)))
         pose = raw_data.get("pose_anchors", np.zeros((3, 3)))
-        nose_y = pose[0][1] if raw_data.get("has_pose") else 0.28
+        nose_y = float(pose[0][1]) if raw_data.get("has_pose") else 0.28
 
-        l_ext = self.get_finger_extension_states(l_pts) if has_l else [False]*5
-        r_ext = self.get_finger_extension_states(r_pts) if has_r else [False]*5
+        l_ext = self.get_finger_extension_states(l_pts) if has_l else [False] * 5
+        r_ext = self.get_finger_extension_states(r_pts) if has_r else [False] * 5
 
         # =========================================================================
         # --- TWO-HANDED (BIMANUAL) SIGNS ---
         # =========================================================================
         if has_l and has_r:
-            inter_wrist = np.linalg.norm(l_pts[0] - r_pts[0])
-            index_dist = np.linalg.norm(l_pts[8] - r_pts[8])
-            thumb_dist = np.linalg.norm(l_pts[4] - r_pts[4])
+            inter_wrist = float(np.linalg.norm(l_pts[0] - r_pts[0]))
+            index_dist = float(np.linalg.norm(l_pts[8] - r_pts[8]))
 
             # 1. HELP: One fist resting on flat other palm
-            # Right fist on left flat palm
             if sum(l_ext) >= 3 and sum(r_ext) <= 1 and inter_wrist < 0.32:
                 return "HELP", 0.96
-            # Left fist on right flat palm
             if sum(r_ext) >= 3 and sum(l_ext) <= 1 and inter_wrist < 0.32:
                 return "HELP", 0.96
 
-            # 2. HOSPITAL: Crossing index fingers '+'
-            if l_ext == [False, True, False, False, False] and r_ext == [False, True, False, False, False]:
-                if index_dist < 0.20:
+            # 2. HOSPITAL / MEET / PAIN (Both index fingers extended)
+            l_idx_only = l_ext[1] and not l_ext[2] and not l_ext[3] and not l_ext[4]
+            r_idx_only = r_ext[1] and not r_ext[2] and not r_ext[3] and not r_ext[4]
+            if l_idx_only and r_idx_only:
+                # Angle between left and right index directions separates crossed '+' (HOSPITAL) from parallel (MEET)
+                v_l = l_pts[8] - l_pts[5]
+                v_r = r_pts[8] - r_pts[5]
+                dir_cos = float(np.dot(v_l, v_r) / (np.linalg.norm(v_l) * np.linalg.norm(v_r) + 1e-6))
+                if index_dist < 0.18 and dir_cos < 0.55:
                     return "HOSPITAL", 0.95
+                if index_dist < 0.11:
+                    return "MEET", 0.94
+                if index_dist < 0.26 and (l_pts[0][1] > nose_y + 0.10):
+                    return "PAIN", 0.91
 
-            # 3. MEET: Both index fingers upright moving together until touching
-            if l_ext[1] and r_ext[1] and not l_ext[2] and not r_ext[2] and index_dist < 0.14:
-                return "MEET", 0.94
-
-            # 4. WHEN: Index fingers touching horizontally
-            if l_ext[1] and r_ext[1] and index_dist < 0.10:
-                return "WHEN", 0.91
-
-            # 5. DOCTOR: Checking pulse on left wrist
-            if sum(l_ext) >= 3 and (r_ext[1] or r_ext[2]):
-                dist_to_wrist = np.linalg.norm(r_pts[8] - l_pts[0])
+            # 3. DOCTOR: Checking pulse on left wrist
+            if sum(l_ext) >= 3 and (r_ext[1] or r_ext[2]) and sum(r_ext) <= 3:
+                dist_to_wrist = float(np.linalg.norm(r_pts[8] - l_pts[0]))
                 if dist_to_wrist < 0.18:
                     return "DOCTOR", 0.94
 
-            # 6. TODAY / NOW: Both Y-hands (Thumb + Pinky extended) OR both open hands with palms facing downward
+            # 4. TODAY: Both Y-hands (Thumb + Pinky extended)
             is_l_y = l_ext[0] and l_ext[4] and not l_ext[1] and not l_ext[2]
             is_r_y = r_ext[0] and r_ext[4] and not r_ext[1] and not r_ext[2]
             if is_l_y and is_r_y:
                 return "TODAY", 0.95
 
-            # 7. WHERE vs TODAY vs NICE (Both hands open >= 4 fingers)
+            # 5. TODAY vs NICE vs WHERE (Both hands open >= 4 fingers)
             if sum(l_ext) >= 4 and sum(r_ext) >= 4:
-                # Palms facing down (wrists higher/lower than knuckles, fingertips pointing forward)
                 is_downward = (l_pts[0][1] < l_pts[9][1] - 0.02) and (r_pts[0][1] < r_pts[9][1] - 0.02)
                 if is_downward:
                     return "TODAY", 0.93
 
-                # NICE: Right flat palm sliding over horizontal left palm
-                palm_touch = np.linalg.norm(r_pts[9] - l_pts[9])
-                if palm_touch < 0.18:
+                palm_touch = float(np.linalg.norm(r_pts[9] - l_pts[9]))
+                if palm_touch < 0.16:
                     return "NICE", 0.93
 
-                # WHERE: Both palms open side by side facing UPWARD
-                return "WHERE", 0.94
+                if inter_wrist >= 0.16:
+                    return "WHERE", 0.95
 
-            # 8. HOW: Both curved hands rolling palms upward
-            if sum(l_ext) >= 3 and sum(r_ext) >= 3 and inter_wrist < 0.30:
-                return "HOW", 0.91
-
-            # 9. PAIN: Index fingers pointing toward each other twisting near chest
-            if l_ext[1] and r_ext[1] and index_dist < 0.25 and (l_pts[0][1] > nose_y + 0.10):
-                return "PAIN", 0.92
-
-            # 10. TIRED: Both hands drooping down near chest
-            if sum(l_ext) >= 3 and sum(r_ext) >= 3 and (l_pts[0][1] > nose_y + 0.20):
-                return "TIRED", 0.90
-
-            # 11. COLD: Both fists trembling near chest
-            if sum(l_ext) <= 1 and sum(r_ext) <= 1 and inter_wrist < 0.35:
-                return "COLD", 0.91
-
-            # 12. EMERGENCY: Both fists shaking rapidly near shoulders
-            if sum(l_ext) <= 1 and sum(r_ext) <= 1 and inter_wrist > 0.35 and l_pts[0][1] < nose_y + 0.15:
+            # 6. EMERGENCY: Both fists shaking apart near upper chest/shoulders
+            if sum(l_ext) <= 1 and sum(r_ext) <= 1 and inter_wrist > 0.30 and l_pts[0][1] < nose_y + 0.22:
                 return "EMERGENCY", 0.92
 
-            # 13. SLEEP: Both hands tilted near cheek/face
-            if (l_pts[0][1] < nose_y + 0.10) or (r_pts[0][1] < nose_y + 0.10):
-                return "SLEEP", 0.90
-
-            # 14. SCHOOL: Clapping flat hands horizontally
-            if sum(l_ext) >= 3 and sum(r_ext) >= 3 and inter_wrist < 0.20:
-                return "SCHOOL", 0.92
-
-            # Default two-handed fallback
-            return "WHERE", 0.70
+            # Let trained ML classifier resolve all other two-handed poses
+            return "IDLE", 0.0
 
         # =========================================================================
         # --- ONE-HANDED (UNIMANUAL) SIGNS ---
         # =========================================================================
         active_ext = r_ext if has_r else l_ext
         active_pts = r_pts if has_r else l_pts
-        wrist_y = active_pts[0][1]
-        wrist_z = active_pts[0][2]
+        wrist_y = float(active_pts[0][1])
+        wrist_z = float(active_pts[0][2])
         index_tip = active_pts[8]
         index_mcp = active_pts[5]
 
-        # 1. Pointing signs: Only Index Finger extended [Thumb=any/F, Index=T, Middle=F, Ring=F, Pinky=F]
+        # 1. Thumbs-Up / Thumbs-Down: Only Thumb extended -> GOOD / BAD
+        is_thumb_only = active_ext[0] and not active_ext[1] and not active_ext[2] and not active_ext[3] and not active_ext[4]
+        if is_thumb_only:
+            thumb_tip = active_pts[4]
+            thumb_mcp = active_pts[2]
+            if thumb_tip[1] < thumb_mcp[1]:
+                return "GOOD", 0.96
+            return "BAD", 0.94
+
+        # 2. Y-Hand (Thumb + Pinky extended) -> WHY
+        if active_ext[0] and active_ext[4] and not active_ext[1] and not active_ext[2] and not active_ext[3]:
+            return "WHY", 0.94
+
+        # 3. WATER: 3 middle fingers extended [Index, Middle, Ring]
+        if active_ext[1] and active_ext[2] and active_ext[3] and not active_ext[4]:
+            return "WATER", 0.93
+
+        # 4. Pointing signs: Only Index Finger extended
         is_index_only = active_ext[1] and not active_ext[2] and not active_ext[3] and not active_ext[4]
         if is_index_only:
-            # Check elevation: near forehead/temple -> SICK / THINK
-            if wrist_y < nose_y + 0.05:
+            if wrist_y < nose_y + 0.04:
                 return "SICK", 0.93
 
-            # Differentiate I (pointing to chest/self) vs YOU (pointing forward at camera)
-            # In pointing to SELF (I/ME):
-            # - Index finger points inward/downward toward chest (tip_y is close to or below mcp_y)
-            # - Or tip_z is closer to chest (not reaching forward towards camera)
-            # - Or index tip is centered near body torso (|tip_x - 0.5| < 0.22)
             is_pointing_to_self = (
                 (index_tip[1] > index_mcp[1] - 0.02 and abs(index_tip[0] - 0.5) < 0.22) or
                 (index_tip[2] > wrist_z - 0.01)
             )
             if is_pointing_to_self:
                 return "I", 0.95
-            else:
-                return "YOU", 0.95
+            return "YOU", 0.95
 
-        # 2. Thumbs-Up: Only Thumb extended -> GOOD
-        is_thumb_only = active_ext[0] and not active_ext[1] and not active_ext[2] and not active_ext[3] and not active_ext[4]
-        if is_thumb_only:
-            # Check if thumb pointing UP vs DOWN
-            thumb_tip = active_pts[4]
-            thumb_mcp = active_pts[2]
-            if thumb_tip[1] < thumb_mcp[1]:
-                return "GOOD", 0.96
-            else:
-                return "BAD", 0.94
-
-        # 3. FEVER: Back of hand on forehead
-        if wrist_y < nose_y + 0.04 and abs(active_pts[9][0] - 0.5) < 0.18:
-            return "FEVER", 0.94
-
-        # 4. PLEASE: Flat open hand on chest
-        if sum(active_ext) >= 4 and abs(active_pts[9][0] - 0.5) < 0.18 and (wrist_y > nose_y + 0.12):
-            return "PLEASE", 0.92
-
-        # 5. STOP vs WHAT (Open Hand)
+        # 5. Open Palm (>= 4 fingers extended): FEVER / THANK YOU / PLEASE / STOP / WHAT
         if sum(active_ext) >= 4:
-            if wrist_y < nose_y + 0.05:
-                return "SICK", 0.88
-            # STOP: Vertical palm pushed outward
-            # Index tip significantly higher than wrist
-            if index_tip[1] < active_pts[0][1] - 0.12:
-                return "STOP", 0.93
-            # WHAT: Lower open palm
-            return "WHAT", 0.85
+            if wrist_y < nose_y + 0.01 and abs(active_pts[9][0] - 0.5) < 0.20:
+                return "FEVER", 0.93
+            if wrist_y < nose_y + 0.14 and active_pts[8][2] < wrist_z - 0.02:
+                return "THANK YOU", 0.91
+            if abs(active_pts[9][0] - 0.5) < 0.14 and wrist_y > nose_y + 0.15:
+                return "PLEASE", 0.90
+            if index_tip[1] < wrist_y - 0.14:
+                return "STOP", 0.91
+            return "WHAT", 0.89
 
-        # 6. WATER: W-hand or 3 middle fingers extended
-        if active_ext[1] and active_ext[2] and active_ext[3] and not active_ext[4]:
-            return "WATER", 0.93
-
-        # 7. FOOD: Pinched fingers tapping near mouth
-        if sum(active_ext) <= 2 and wrist_y < nose_y + 0.12:
-            return "FOOD", 0.92
-
-        # 8. Fist: All fingers curled [F, F, F, F, F]
-        if sum(active_ext) <= 1:
-            if wrist_y < nose_y + 0.10:
-                return "FOOD", 0.88
-            return "WANT", 0.86
-
-        # 9. Y-Hand (Thumb and Pinky extended, middle three curled) -> WHY
-        if active_ext[0] and active_ext[4] and not active_ext[1] and not active_ext[2]:
-            return "WHY", 0.94
-
-        # 10. NEED: Bent index finger (hook)
-        if not active_ext[0] and not active_ext[2] and not active_ext[3] and not active_ext[4]:
-            return "NEED", 0.88
-
-        return "YOU", 0.60
+        # Let trained ML classifier resolve subtle handshapes (FOOD, WANT, NEED, TOMORROW, etc.)
+        return "IDLE", 0.0
