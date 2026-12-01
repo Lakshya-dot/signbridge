@@ -126,9 +126,18 @@ def generate_canonical_landmarks(sign_name: str, variant: int = 0) -> Dict[str, 
     }
 
     if sign_name == "IDLE":
-        if variant % 2 == 0:
+        v = variant % 4
+        if v == 0:
             data["has_right_hand"] = True
             data["right_hand"] = build_hand([0.62, 0.86, 0.0], [True, True, True, True, True], side="right")
+        elif v == 1:
+            data["has_left_hand"] = True
+            data["left_hand"] = build_hand([0.38, 0.86, 0.0], [True, True, True, True, True], side="left")
+        elif v == 2:
+            data["has_left_hand"] = True
+            data["has_right_hand"] = True
+            data["left_hand"] = build_hand([0.38, 0.87, 0.0], [False, False, False, False, False], side="left")
+            data["right_hand"] = build_hand([0.62, 0.87, 0.0], [False, False, False, False, False], side="right")
         return data
 
     # --- 1. GREETINGS & BASIC CONVERSATION ---
@@ -329,11 +338,11 @@ def generate_canonical_landmarks(sign_name: str, variant: int = 0) -> Dict[str, 
     return data
 
 
-def generate_augmented_dataset(samples_per_class: int = 180, output_path: str = "SignBridge/data/dataset.npz"):
-    """Generates full 36-class 89-D dataset with realistic 3D rotation, scale, and position variance."""
+def generate_augmented_dataset(samples_per_class: int = 260, output_path: str = "SignBridge/data/dataset.npz"):
+    """Generates full 36-class 89-D dataset with Left/Right unimanual symmetry, 3D rotation, scale, and pose variance."""
     engine = FeatureEngine()
     X, y = [], []
-    print(f"Generating v4.3 dataset for {len(SIGNS_LIST)} classes ({samples_per_class} samples each)...")
+    print(f"Generating v4.4 dataset for {len(SIGNS_LIST)} classes ({samples_per_class} samples each)...")
 
     for class_idx, sign_name in enumerate(SIGNS_LIST):
         for i in range(samples_per_class):
@@ -347,23 +356,37 @@ def generate_augmented_dataset(samples_per_class: int = 180, output_path: str = 
                 "pose_anchors": canonical["pose_anchors"].copy()
             }
 
-            noise_scale = 0.010
-            rx, ry, rz = np.random.uniform(-0.18, 0.18, 3)
+            # Mirror 50% of single-hand signs onto the Left hand so BOTH Left & Right hands work identically
+            if sample["has_right_hand"] and not sample["has_left_hand"] and (i % 2 == 1):
+                mirrored = sample["right_hand"].copy()
+                mirrored[:, 0] = 1.0 - mirrored[:, 0]
+                sample["left_hand"] = mirrored
+                sample["right_hand"] = np.zeros((21, 3), dtype=np.float32)
+                sample["has_left_hand"] = True
+                sample["has_right_hand"] = False
+
+            noise_scale = 0.011
+            rx, ry, rz = np.random.uniform(-0.24, 0.24, 3)
 
             if sample["has_left_hand"]:
                 sample["left_hand"] = _rotate_hand_3d(sample["left_hand"], rx, ry, rz)
                 sample["left_hand"] += np.random.normal(0, noise_scale, sample["left_hand"].shape)
-                scale = np.random.uniform(0.85, 1.15)
+                scale = np.random.uniform(0.82, 1.18)
                 sample["left_hand"] = (sample["left_hand"] - sample["left_hand"][0]) * scale + sample["left_hand"][0]
 
             if sample["has_right_hand"]:
                 sample["right_hand"] = _rotate_hand_3d(sample["right_hand"], rx, ry, rz)
                 sample["right_hand"] += np.random.normal(0, noise_scale, sample["right_hand"].shape)
-                scale = np.random.uniform(0.85, 1.15)
+                scale = np.random.uniform(0.82, 1.18)
                 sample["right_hand"] = (sample["right_hand"] - sample["right_hand"][0]) * scale + sample["right_hand"][0]
 
             if sample["has_pose"]:
-                sample["pose_anchors"] += np.random.normal(0, 0.01, sample["pose_anchors"].shape)
+                pose_shift = np.array([
+                    np.random.uniform(-0.04, 0.04),
+                    np.random.uniform(-0.04, 0.04),
+                    0.0
+                ], dtype=np.float32)
+                sample["pose_anchors"] += pose_shift + np.random.normal(0, 0.01, sample["pose_anchors"].shape)
 
             X.append(engine.extract_full_features(sample))
             y.append(class_idx)

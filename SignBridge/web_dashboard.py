@@ -13,12 +13,14 @@ Features:
 - Custom-named, timestamped Conversation Save & Saved History Viewer
 """
 
+import io
 import os
 import sys
 import time
 import threading
 import cv2
 import webbrowser
+from functools import lru_cache
 from flask import Flask, Response, jsonify, request, send_file, render_template_string
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -602,8 +604,8 @@ HTML_PAGE = """<!DOCTYPE html>
                         <button class="lang-btn" onclick="setLanguage('TELUGU')" id="lang_TELUGU">తెలుగు</button>
                         <button class="lang-btn" onclick="setLanguage('TAMIL')" id="lang_TAMIL">தமிழ்</button>
                     </div>
-                    <button class="speak-primary-btn" onclick="speakNow()">
-                        <i class="fa-solid fa-volume-high"></i> Speak Aloud
+                    <button class="speak-primary-btn" id="speakAloudBtn" onclick="speakNow()">
+                        <i class="fa-solid fa-volume-high"></i> <span id="speakAloudLabel">Speak Aloud</span>
                     </button>
                 </div>
             </div>
@@ -657,8 +659,8 @@ HTML_PAGE = """<!DOCTYPE html>
                         <div class="guide-media-box">
                             <img id="guideImgPreview" src="" alt="ISL Sign Reference">
                             <div class="media-switch-tabs" id="guideMediaTabs" style="display:none;">
-                                <button class="media-tab-btn active" id="tabMediaGif" onclick="switchGuideMedia('gif')">Real GIF</button>
-                                <button class="media-tab-btn" id="tabMediaPose" onclick="switchGuideMedia('pose')">Hand Diagram</button>
+                                <button class="media-tab-btn active" id="tabMediaPose" onclick="switchGuideMedia('pose')">Hand Diagram</button>
+                                <button class="media-tab-btn" id="tabMediaGif" onclick="switchGuideMedia('gif')">Real GIF</button>
                             </div>
                         </div>
 
@@ -800,41 +802,41 @@ HTML_PAGE = """<!DOCTYPE html>
     <script>
         // Complete 35-Sign Visual Reference Library (Real ISL GIFs + Annotated Hand Pose Images + Possible Sentences)
         const SIGN_LIBRARY = [
-            { sign: "GOOD", title: "OKAY / GOOD", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/good_fine.gif", poseImg: "/static/sign_media/poses/GOOD.png", aliases: ["okay", "ok", "fine", "alright", "good", "well"], desc: "Make a gentle fist with your right hand and point your THUMB straight UP at chest level.", sentences: "Possible: 'I am doing good.' · 'Yes, that is fine.'" },
-            { sign: "YES", title: "YES", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/good_fine.gif", poseImg: "/static/sign_media/poses/YES.png", aliases: ["yes", "yeah", "agree", "confirm", "correct"], desc: "Close your right hand into an upright fist near your shoulder and nod it gently once.", sentences: "Possible: 'Yes, please.' · 'Yes, that is fine.'" },
-            { sign: "NO", title: "NO", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/bad_no.gif", poseImg: "/static/sign_media/poses/NO.png", aliases: ["no", "nope", "not", "refuse"], desc: "Tap your index and middle fingertips together against your thumb like a snapping beak.", sentences: "Possible: 'No, thank you.' · 'No, please stop.'" },
-            { sign: "TODAY", title: "TODAY / NOW", cat: "basic", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/TODAY.png", aliases: ["today", "now", "right now", "currently"], desc: "Show 'Y' shape (thumb + pinky extended) on both hands near lower chest, or drop both open palms downward.", sentences: "Possible: 'I am sick today.' · 'I have a fever today.'" },
-            { sign: "TOMORROW", title: "TOMORROW", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/tomorrow.gif", poseImg: "/static/sign_media/poses/TOMORROW.png", aliases: ["tomorrow", "next day", "later"], desc: "Touch your right thumb lightly beside your cheek and rotate your hand forward.", sentences: "Possible: 'We will meet tomorrow.' · 'I will visit the hospital tomorrow.'" },
-            { sign: "WHERE", title: "WHERE", cat: "basic", hands: "2-Hand", gif: "/static/sign_media/gifs/where.gif", poseImg: "/static/sign_media/poses/WHERE.png", aliases: ["where", "location", "place", "find"], desc: "Raise both open hands side-by-side at chest level with palms facing UPWARD.", sentences: "Possible: 'Where are you?' · 'Where is the police station?' · 'Where is the bus station?'" },
-            { sign: "WHAT", title: "WHAT", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/what.gif", poseImg: "/static/sign_media/poses/WHAT.png", aliases: ["what", "which", "pardon"], desc: "Hold one open hand at chest level with palm facing UPWARD.", sentences: "Possible: 'What is your name?' · 'What are you doing?'" },
-            { sign: "WHEN", title: "WHEN", cat: "basic", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/WHEN.png", aliases: ["when", "time"], desc: "Point both index fingers and touch their tips together horizontally.", sentences: "Possible: 'When will you come?' · 'When will the bus arrive?'" },
-            { sign: "WHY", title: "WHY", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/WHY.png", aliases: ["why", "reason"], desc: "Form a 'Y' handshape (thumb and pinky extended) near your temple/upper chest.", sentences: "Possible: 'Why are you doing that?'" },
-            { sign: "HOW", title: "HOW", cat: "basic", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/HOW.png", aliases: ["how", "way"], desc: "Cup both hands and roll them outward toward palms-up.", sentences: "Possible: 'How are you?'" },
-            { sign: "YOU", title: "YOU", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/YOU.png", aliases: ["you", "your"], desc: "Point your right index finger directly forward toward the listener/camera.", sentences: "Possible: 'Where are you?' · 'How are you?' · 'Are you the doctor?'" },
-            { sign: "I", title: "I / ME", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/I.png", aliases: ["i", "me", "my", "myself"], desc: "Point your right index finger inward touching the center of your chest.", sentences: "Possible: 'I am feeling sick.' · 'I need help.' · 'I have a high fever.'" },
-            { sign: "NAME", title: "NAME", cat: "basic", hands: "2-Hand", gif: "/static/sign_media/gifs/name_what.gif", poseImg: "/static/sign_media/poses/NAME.png", aliases: ["name", "called"], desc: "Extend index & middle fingers on both hands and tap them together.", sentences: "Possible: 'What is your name?' · 'My name is...'" },
-            { sign: "NICE", title: "NICE / WELCOME", cat: "basic", hands: "2-Hand", gif: "/static/sign_media/gifs/nice_meet.gif", poseImg: "/static/sign_media/poses/NICE.png", aliases: ["nice", "welcome", "glad"], desc: "Slide your flat right palm forward over your flat left palm.", sentences: "Possible: 'Nice to meet you.'" },
-            { sign: "MEET", title: "MEET", cat: "basic", hands: "2-Hand", gif: "/static/sign_media/gifs/nice_meet.gif", poseImg: "/static/sign_media/poses/MEET.png", aliases: ["meet", "meeting", "see you"], desc: "Hold both index fingers upright and bring them together until knuckles touch.", sentences: "Possible: 'Nice to meet you.' · 'We will meet tomorrow.'" },
-            { sign: "STOP", title: "WAIT / STOP", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/wait_stop.gif", poseImg: "/static/sign_media/poses/STOP.png", aliases: ["wait", "stop", "hold on", "halt", "pause"], desc: "Hold your right palm upright, flat, and push slightly forward.", sentences: "Possible: 'Please stop.' · 'No, please stop.'" },
-            { sign: "THANK YOU", title: "THANK YOU", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/hello.gif", poseImg: "/static/sign_media/poses/THANK_YOU.png", aliases: ["thank", "thanks", "thank you", "grateful"], desc: "Touch flat fingertips to your chin and move your hand smoothly forward.", sentences: "Possible: 'Thank you very much.' · 'Thank you, doctor.'" },
-            { sign: "PLEASE", title: "PLEASE / SORRY", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/please_sorry.gif", poseImg: "/static/sign_media/poses/PLEASE.png", aliases: ["please", "sorry", "kindly", "excuse"], desc: "Place flat open right palm over the center of your chest.", sentences: "Possible: 'Could you please help me?' · 'Water, please.'" },
-            { sign: "HAPPY", title: "HAPPY", cat: "basic", hands: "2-Hand", gif: "/static/sign_media/gifs/good_morning.gif", poseImg: "/static/sign_media/poses/HAPPY.png", aliases: ["happy", "glad", "smile"], desc: "Brush both flat open palms upward gently on your chest.", sentences: "Possible: 'I am feeling happy.'" },
+            { sign: "GOOD", title: "OKAY / GOOD", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/good_fine.gif", poseImg: "/static/sign_media/poses/GOOD.png", aliases: ["okay", "ok", "fine", "alright", "good", "well"], desc: "Make a gentle fist and point your THUMB straight UP at chest level.", sentences: "Possible: 'I am doing good.' · 'Yes, that is fine.'" },
+            { sign: "YES", title: "YES", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/YES.png", aliases: ["yes", "yeah", "agree", "confirm", "correct"], desc: "Close your hand into an upright CLOSED FIST (all 5 fingers curled) near shoulder height.", sentences: "Possible: 'Yes, please.' · 'Yes, that is fine.'" },
+            { sign: "NO", title: "NO", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/NO.png", aliases: ["no", "nope", "not", "refuse"], desc: "Extend ONLY index & middle fingers and pinch/snap their tips against your thumb (ring & pinky curled).", sentences: "Possible: 'No, thank you.' · 'No, please stop.'" },
+            { sign: "TODAY", title: "TODAY / NOW", cat: "basic", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/TODAY.png", aliases: ["today", "now", "right now", "currently"], desc: "Show 'Y' shape (thumb + pinky extended) on both hands near lower chest, or both flat palms downward.", sentences: "Possible: 'I am sick today.' · 'I have a fever today.'" },
+            { sign: "TOMORROW", title: "TOMORROW", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/tomorrow.gif", poseImg: "/static/sign_media/poses/TOMORROW.png", aliases: ["tomorrow", "next day", "later"], desc: "Make a fist with thumb extended straight outward/forward beside your cheek.", sentences: "Possible: 'We will meet tomorrow.' · 'I will visit the hospital tomorrow.'" },
+            { sign: "WHERE", title: "WHERE", cat: "basic", hands: "2-Hand", gif: "/static/sign_media/gifs/where.gif", poseImg: "/static/sign_media/poses/WHERE.png", aliases: ["where", "location", "place", "find"], desc: "Raise BOTH open hands side-by-side at chest level with palms facing UPWARD.", sentences: "Possible: 'Where are you?' · 'Where is the police station?' · 'Where is the bus station?'" },
+            { sign: "WHAT", title: "WHAT", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/what.gif", poseImg: "/static/sign_media/poses/WHAT.png", aliases: ["what", "which", "pardon"], desc: "Hold ONE open hand out to the side at chest level with palm facing UPWARD (horizontally).", sentences: "Possible: 'What is your name?' · 'What are you doing?'" },
+            { sign: "WHEN", title: "WHEN", cat: "basic", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/WHEN.png", aliases: ["when", "time"], desc: "Extend ONLY both index fingers and touch their FINGERTIPS together horizontally.", sentences: "Possible: 'When will you come?' · 'When will the bus arrive?'" },
+            { sign: "WHY", title: "WHY", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/WHY.png", aliases: ["why", "reason"], desc: "Form a 'Y' handshape (ONLY thumb and pinky extended) near your temple/upper chest.", sentences: "Possible: 'Why are you doing that?'" },
+            { sign: "HOW", title: "HOW", cat: "basic", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/HOW.png", aliases: ["how", "way"], desc: "Hold both curved/cupped hands side-by-side at chest level (pinky curled) facing upward.", sentences: "Possible: 'How are you?'" },
+            { sign: "YOU", title: "YOU", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/YOU.png", aliases: ["you", "your"], desc: "Point ONLY your index finger straight FORWARD directly at the camera lens.", sentences: "Possible: 'Where are you?' · 'How are you?' · 'Are you the doctor?'" },
+            { sign: "I", title: "I / ME", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/I.png", aliases: ["i", "me", "my", "myself"], desc: "Point ONLY your index finger INWARD across/toward the center of your chest.", sentences: "Possible: 'I am feeling sick.' · 'I need help.' · 'I have a high fever.'" },
+            { sign: "NAME", title: "NAME", cat: "basic", hands: "2-Hand", gif: "/static/sign_media/gifs/name_what.gif", poseImg: "/static/sign_media/poses/NAME.png", aliases: ["name", "called"], desc: "Extend index & middle fingers on BOTH hands and bring/tap them together at chest.", sentences: "Possible: 'What is your name?' · 'My name is...'" },
+            { sign: "NICE", title: "NICE / WELCOME", cat: "basic", hands: "2-Hand", gif: "/static/sign_media/gifs/nice_meet.gif", poseImg: "/static/sign_media/poses/NICE.png", aliases: ["nice", "welcome", "glad"], desc: "Hold left palm flat upward and place/slide flat right palm over left palm.", sentences: "Possible: 'Nice to meet you.'" },
+            { sign: "MEET", title: "MEET", cat: "basic", hands: "2-Hand", gif: "/static/sign_media/gifs/nice_meet.gif", poseImg: "/static/sign_media/poses/MEET.png", aliases: ["meet", "meeting", "see you"], desc: "Hold BOTH index fingers straight UPRIGHT vertically side-by-side at chest center.", sentences: "Possible: 'Nice to meet you.' · 'We will meet tomorrow.'" },
+            { sign: "STOP", title: "WAIT / STOP", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/wait_stop.gif", poseImg: "/static/sign_media/poses/STOP.png", aliases: ["wait", "stop", "hold on", "halt", "pause"], desc: "Hold ONE flat open palm vertically UPRIGHT (all 5 fingers straight UP to ceiling facing camera).", sentences: "Possible: 'Please stop.' · 'No, please stop.'" },
+            { sign: "THANK YOU", title: "THANK YOU", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/THANK_YOU.png", aliases: ["thank", "thanks", "thank you", "grateful"], desc: "Hold flat open hand near chin/mouth angled forward away from face.", sentences: "Possible: 'Thank you very much.' · 'Thank you, doctor.'" },
+            { sign: "PLEASE", title: "PLEASE / SORRY", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/please_sorry.gif", poseImg: "/static/sign_media/poses/PLEASE.png", aliases: ["please", "sorry", "kindly", "excuse"], desc: "Place ONE flat open palm upright directly over the CENTER of your chest.", sentences: "Possible: 'Could you please help me?' · 'Water, please.'" },
+            { sign: "HAPPY", title: "HAPPY", cat: "basic", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/HAPPY.png", aliases: ["happy", "glad", "smile"], desc: "Place BOTH flat open palms upright side-by-side on your chest.", sentences: "Possible: 'I am feeling happy.'" },
             { sign: "BAD", title: "BAD / WRONG", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/bad_no.gif", poseImg: "/static/sign_media/poses/BAD.png", aliases: ["bad", "wrong", "not good"], desc: "Make a fist and point your THUMB straight DOWN at chest level.", sentences: "Possible: 'Something is wrong.'" },
-            { sign: "WANT", title: "WANT", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/WANT.png", aliases: ["want", "desire", "wish"], desc: "Curl all fingers gently like a claw at chest level.", sentences: "Possible: 'I want some water, please.' · 'I would like some food.'" },
-            { sign: "NEED", title: "NEED", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/NEED.png", aliases: ["need", "must", "required"], desc: "Bend your right index finger into a hook at chest level.", sentences: "Possible: 'I need help.' · 'I need a doctor.' · 'I need my medicine.'" },
-            { sign: "WATER", title: "WATER", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/water.gif", poseImg: "/static/sign_media/poses/WATER.png", aliases: ["water", "drink", "thirsty"], desc: "Raise 3 middle fingers (index, middle, ring — 'W' shape) near your chin.", sentences: "Possible: 'I need drinking water.' · 'Where can I find drinking water?'" },
-            { sign: "FOOD", title: "FOOD / EAT", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/food.gif", poseImg: "/static/sign_media/poses/FOOD.png", aliases: ["food", "eat", "meal", "hungry"], desc: "Pinch all fingertips together and tap near your mouth.", sentences: "Possible: 'I would like some food.' · 'Where can I find food?'" },
-            { sign: "HELP", title: "HELP", cat: "medical", hands: "2-Hand", gif: "/static/sign_media/gifs/help.gif", poseImg: "/static/sign_media/poses/HELP.png", aliases: ["help", "assist", "support"], desc: "Hold your left palm open flat and rest your closed right fist firmly on top.", sentences: "Possible: 'Please help me!' · 'Doctor, please help me.' · 'I need help.'" },
-            { sign: "HOSPITAL", title: "HOSPITAL / CLINIC", cat: "medical", hands: "2-Hand", gif: "/static/sign_media/gifs/hospital.gif", poseImg: "/static/sign_media/poses/HOSPITAL.png", aliases: ["hospital", "clinic", "ward", "room"], desc: "Cross both extended index fingers into a '+' plus sign.", sentences: "Possible: 'Where is the nearest hospital?' · 'I will visit the hospital tomorrow.'" },
-            { sign: "DOCTOR", title: "DOCTOR", cat: "medical", hands: "2-Hand", gif: "/static/sign_media/gifs/take_care.gif", poseImg: "/static/sign_media/poses/DOCTOR.png", aliases: ["doctor", "physician", "nurse"], desc: "Tap two fingers of your right hand onto the pulse side of your left wrist.", sentences: "Possible: 'I need to see a doctor.' · 'Where can I find a doctor?'" },
-            { sign: "EMERGENCY", title: "EMERGENCY", cat: "medical", hands: "2-Hand", gif: "/static/sign_media/gifs/dont_worry.gif", poseImg: "/static/sign_media/poses/EMERGENCY.png", aliases: ["emergency", "urgent", "critical"], desc: "Raise both fists near shoulder height and shake them firmly.", sentences: "Possible: 'Emergency! Please help me!'" },
-            { sign: "SICK", title: "SICK / UNWELL", cat: "medical", hands: "1-Hand", gif: "/static/sign_media/gifs/sick_problem.gif", poseImg: "/static/sign_media/poses/SICK.png", aliases: ["sick", "ill", "unwell", "problem"], desc: "Touch your temple / forehead gently with extended index/middle fingers.", sentences: "Possible: 'I am feeling sick.' · 'I am sick today.'" },
-            { sign: "FEVER", title: "FEVER", cat: "medical", hands: "1-Hand", gif: "/static/sign_media/gifs/sick_problem.gif", poseImg: "/static/sign_media/poses/FEVER.png", aliases: ["fever", "temperature", "hot"], desc: "Place the back of your open right hand flat on your forehead.", sentences: "Possible: 'I have a high fever.' · 'I have a fever today.'" },
-            { sign: "PAIN", title: "PAIN / HURT", cat: "medical", hands: "2-Hand", gif: "/static/sign_media/gifs/sick_problem.gif", poseImg: "/static/sign_media/poses/PAIN.png", aliases: ["pain", "hurt", "ache"], desc: "Point both index fingers inward toward each other at chest level.", sentences: "Possible: 'I am experiencing severe pain.' · 'I am in pain.'" },
-            { sign: "TIRED", title: "TIRED / REST", cat: "medical", hands: "2-Hand", gif: "/static/sign_media/gifs/tired.gif", poseImg: "/static/sign_media/poses/TIRED.png", aliases: ["tired", "rest", "weak", "exhausted"], desc: "Drop both open palms gently downward against your chest.", sentences: "Possible: 'I am feeling very tired.'" },
-            { sign: "MEDICINE", title: "MEDICINE / TABLET", cat: "medical", hands: "2-Hand", gif: "/static/sign_media/gifs/hospital.gif", poseImg: "/static/sign_media/poses/MEDICINE.png", aliases: ["medicine", "tablet", "pill", "pills", "drug"], desc: "Press/rub your right thumb onto the center of your flat left palm.", sentences: "Possible: 'I need my medicine.' · 'Medicine, please.'" },
-            { sign: "POLICE", title: "POLICE STATION", cat: "police", hands: "1-Hand", gif: "/static/sign_media/gifs/police.gif", poseImg: "/static/sign_media/poses/POLICE.png", aliases: ["police", "cop", "officer", "station", "security", "report"], desc: "Place your right flat hand over your left shoulder badge position.", sentences: "Possible: 'Where is the police station?' · 'Please call the police!' · 'I need police assistance.'" },
-            { sign: "BUS", title: "BUS / TRANSIT", cat: "bus", hands: "2-Hand", gif: "/static/sign_media/gifs/bus_traffic.gif", poseImg: "/static/sign_media/poses/BUS.png", aliases: ["bus", "station", "stop", "ticket", "stand", "transport", "travel"], desc: "Hold both fists side-by-side at chest level as if gripping a bus steering wheel.", sentences: "Possible: 'Where is the bus station?' · 'When will the bus arrive?'" }
+            { sign: "WANT", title: "WANT", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/WANT.png", aliases: ["want", "desire", "wish"], desc: "Hold curved/claw fist palm upward at lower chest level (thumb curled in, wrist low).", sentences: "Possible: 'I want some water, please.' · 'I would like some food.'" },
+            { sign: "NEED", title: "NEED", cat: "basic", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/NEED.png", aliases: ["need", "must", "required"], desc: "Bend ONLY your index finger into a sharp HOOK (question mark) at chest level.", sentences: "Possible: 'I need help.' · 'I need a doctor.' · 'I need my medicine.'" },
+            { sign: "WATER", title: "WATER", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/water.gif", poseImg: "/static/sign_media/poses/WATER.png", aliases: ["water", "drink", "thirsty"], desc: "Raise 3 middle fingers straight UP ('W' shape: Index, Middle, Ring; Thumb & Pinky down) beside chin.", sentences: "Possible: 'I need drinking water.' · 'Where can I find drinking water?'" },
+            { sign: "FOOD", title: "FOOD / EAT", cat: "basic", hands: "1-Hand", gif: "/static/sign_media/gifs/food.gif", poseImg: "/static/sign_media/poses/FOOD.png", aliases: ["food", "eat", "meal", "hungry"], desc: "Pinch ALL 5 fingertips tightly together pointing up beside your mouth.", sentences: "Possible: 'I would like some food.' · 'Where can I find food?'" },
+            { sign: "HELP", title: "HELP", cat: "medical", hands: "2-Hand", gif: "/static/sign_media/gifs/help.gif", poseImg: "/static/sign_media/poses/HELP.png", aliases: ["help", "assist", "support"], desc: "Hold ONE palm open flat horizontally and rest your OTHER closed fist firmly on top.", sentences: "Possible: 'Please help me!' · 'Doctor, please help me.' · 'I need help.'" },
+            { sign: "HOSPITAL", title: "HOSPITAL / CLINIC", cat: "medical", hands: "2-Hand", gif: "/static/sign_media/gifs/hospital.gif", poseImg: "/static/sign_media/poses/HOSPITAL.png", aliases: ["hospital", "clinic", "ward", "room"], desc: "Cross BOTH extended index fingers at middle knuckles to form a '+' plus sign.", sentences: "Possible: 'Where is the nearest hospital?' · 'I will visit the hospital tomorrow.'" },
+            { sign: "DOCTOR", title: "DOCTOR", cat: "medical", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/DOCTOR.png", aliases: ["doctor", "physician", "nurse"], desc: "Hold left palm flat up and tap two fingers of right hand onto inner left wrist (pulse).", sentences: "Possible: 'I need to see a doctor.' · 'Where can I find a doctor?'" },
+            { sign: "EMERGENCY", title: "EMERGENCY", cat: "medical", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/EMERGENCY.png", aliases: ["emergency", "urgent", "critical"], desc: "Raise BOTH closed fists HIGH near shoulder / head height.", sentences: "Possible: 'Emergency! Please help me!'" },
+            { sign: "SICK", title: "SICK / UNWELL", cat: "medical", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/SICK.png", aliases: ["sick", "ill", "unwell", "problem"], desc: "Touch index/middle fingertips directly to your FOREHEAD / TEMPLE (above eye line).", sentences: "Possible: 'I am feeling sick.' · 'I am sick today.'" },
+            { sign: "FEVER", title: "FEVER", cat: "medical", hands: "1-Hand", gif: "", poseImg: "/static/sign_media/poses/FEVER.png", aliases: ["fever", "temperature", "hot"], desc: "Place open flat hand HORIZONTALLY across your FOREHEAD.", sentences: "Possible: 'I have a high fever.' · 'I have a fever today.'" },
+            { sign: "PAIN", title: "PAIN / HURT", cat: "medical", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/PAIN.png", aliases: ["pain", "hurt", "ache"], desc: "Point BOTH extended index fingers inward toward each other horizontally at chest.", sentences: "Possible: 'I am experiencing severe pain.' · 'I am in pain.'" },
+            { sign: "TIRED", title: "TIRED / REST", cat: "medical", hands: "2-Hand", gif: "/static/sign_media/gifs/tired.gif", poseImg: "/static/sign_media/poses/TIRED.png", aliases: ["tired", "rest", "weak", "exhausted"], desc: "Drop BOTH open flat palms downward/inward at lower chest.", sentences: "Possible: 'I am feeling very tired.'" },
+            { sign: "MEDICINE", title: "MEDICINE / TABLET", cat: "medical", hands: "2-Hand", gif: "", poseImg: "/static/sign_media/poses/MEDICINE.png", aliases: ["medicine", "tablet", "pill", "pills", "drug"], desc: "Hold left palm flat up and press right thumb down onto center of left palm.", sentences: "Possible: 'I need my medicine.' · 'Medicine, please.'" },
+            { sign: "POLICE", title: "POLICE STATION", cat: "police", hands: "1-Hand", gif: "/static/sign_media/gifs/police.gif", poseImg: "/static/sign_media/poses/POLICE.png", aliases: ["police", "cop", "officer", "station", "security", "report"], desc: "Place ONE open flat palm across chest onto your OPPOSITE shoulder badge spot.", sentences: "Possible: 'Where is the police station?' · 'Please call the police!' · 'I need police assistance.'" },
+            { sign: "BUS", title: "BUS / TRANSIT", cat: "bus", hands: "2-Hand", gif: "/static/sign_media/gifs/bus_traffic.gif", poseImg: "/static/sign_media/poses/BUS.png", aliases: ["bus", "station", "stop", "ticket", "stand", "transport", "travel"], desc: "Hold BOTH closed fists wide at MID-CHEST level like gripping a steering wheel.", sentences: "Possible: 'Where is the bus station?' · 'When will the bus arrive?'" }
         ];
 
         const QUICK_REPLY_SIGNS = ["GOOD", "YES", "NO", "STOP", "TODAY", "WHERE", "WHAT", "DOCTOR", "MEDICINE", "POLICE", "BUS", "WATER", "HELP"];
@@ -894,11 +896,11 @@ HTML_PAGE = """<!DOCTYPE html>
             activeGuideItem = item;
 
             const hasGif = !!item.gif;
-            currentMediaMode = hasGif ? "gif" : "pose";
-            document.getElementById('guideImgPreview').src = hasGif ? item.gif : item.poseImg;
+            currentMediaMode = "pose";
+            document.getElementById('guideImgPreview').src = item.poseImg;
             document.getElementById('guideMediaTabs').style.display = hasGif ? 'flex' : 'none';
-            document.getElementById('tabMediaGif').classList.toggle('active', hasGif);
-            document.getElementById('tabMediaPose').classList.toggle('active', !hasGif);
+            document.getElementById('tabMediaGif').classList.toggle('active', false);
+            document.getElementById('tabMediaPose').classList.toggle('active', true);
 
             document.getElementById('guideSignTitle').innerText = item.title;
             document.getElementById('guideHandBadge').innerText = `${item.hands} Sign`;
@@ -1087,7 +1089,53 @@ HTML_PAGE = """<!DOCTYPE html>
                 method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ lang })
             });
         }
-        async function speakNow() { await fetch('/api/speak', { method: 'POST' }); }
+        let activeSpeechAudio = null;
+        function speakBrowserFallback(text, bcp47, labelEl) {
+            try {
+                if (!('speechSynthesis' in window)) {
+                    if (labelEl) labelEl.innerText = "Speak Aloud";
+                    return;
+                }
+                window.speechSynthesis.cancel();
+                const u = new SpeechSynthesisUtterance(text);
+                u.lang = bcp47 || 'en-IN';
+                const voices = window.speechSynthesis.getVoices();
+                const match = voices.find(v => v.lang && v.lang.toLowerCase().startsWith((bcp47 || 'en').slice(0, 2).toLowerCase()));
+                if (match) u.voice = match;
+                u.onend = () => { if (labelEl) labelEl.innerText = "Speak Aloud"; };
+                u.onerror = () => { if (labelEl) labelEl.innerText = "Speak Aloud"; };
+                window.speechSynthesis.speak(u);
+            } catch (e) {
+                if (labelEl) labelEl.innerText = "Speak Aloud";
+            }
+        }
+        async function speakNow() {
+            const labelEl = document.getElementById('speakAloudLabel');
+            if (labelEl) labelEl.innerText = "Speaking...";
+            try {
+                const res = await fetch('/api/speak', { method: 'POST' });
+                const d = await res.json();
+                const text = d.text || document.getElementById('englishSentence').innerText.replace(/^"|"$/g, '');
+                const gttsLang = d.gtts_lang || 'en';
+                const bcp47 = d.bcp47 || 'en-IN';
+
+                if (activeSpeechAudio) {
+                    activeSpeechAudio.pause();
+                    activeSpeechAudio = null;
+                }
+                if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+
+                const audioUrl = `/api/tts_audio?lang=${encodeURIComponent(gttsLang)}&text=${encodeURIComponent(text)}&t=${Date.now()}`;
+                const audio = new Audio(audioUrl);
+                activeSpeechAudio = audio;
+                audio.onended = () => { if (labelEl) labelEl.innerText = "Speak Aloud"; };
+                audio.onerror = () => speakBrowserFallback(text, bcp47, labelEl);
+                await audio.play().catch(() => speakBrowserFallback(text, bcp47, labelEl));
+            } catch (err) {
+                const txt = document.getElementById('englishSentence').innerText.replace(/^"|"$/g, '');
+                speakBrowserFallback(txt, 'en-IN', labelEl);
+            }
+        }
         async function startVoiceReply() { await fetch('/api/listen', { method: 'POST' }); }
         async function undoSign() { await fetch('/api/undo', { method: 'POST' }); }
         async function clearSigns() { await fetch('/api/clear', { method: 'POST' }); }
@@ -1128,7 +1176,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 return catOk && qOk;
             });
             grid.innerHTML = items.map(s => {
-                const imgUrl = s.gif ? s.gif : s.poseImg;
+                const imgUrl = s.poseImg || s.gif;
                 return `<div class="dict-card" onclick="selectReplySign('${s.sign}'); closeDictionary(); switchMode('TRANSLATE');">
                     <img class="dict-card-img" src="${imgUrl}" alt="${s.title}">
                     <div class="dict-card-body">
@@ -1205,11 +1253,36 @@ def api_telemetry():
     return jsonify(dashboard.get_telemetry())
 
 
+@lru_cache(maxsize=256)
+def _synthesize_gtts_mp3(text: str, lang_code: str) -> bytes:
+    from gtts import gTTS
+    buf = io.BytesIO()
+    tts = gTTS(text=text, lang=lang_code)
+    tts.write_to_fp(buf)
+    return buf.getvalue()
+
+
+@app.route('/api/tts_audio')
+def api_tts_audio():
+    text = (request.args.get("text") or "").strip()
+    lang_code = (request.args.get("lang") or "en").strip().lower()
+    if lang_code not in ("en", "hi", "te", "ta"):
+        lang_code = "en"
+    if not text:
+        return "No text", 400
+    try:
+        audio_bytes = _synthesize_gtts_mp3(text, lang_code)
+        return send_file(io.BytesIO(audio_bytes), mimetype="audio/mpeg", download_name="speech.mp3")
+    except Exception as ex:
+        return str(ex), 500
+
+
 @app.route('/api/speak', methods=['POST'])
 def api_speak():
+    payload = {"text": "Ready. Begin signing.", "lang": "ENGLISH", "bcp47": "en-IN", "gtts_lang": "en"}
     if dashboard:
-        dashboard.speak_current()
-    return jsonify({"status": "ok"})
+        payload = dashboard.speak_current(play_local_tts=False)
+    return jsonify({"status": "ok", **payload})
 
 
 @app.route('/api/listen', methods=['POST'])

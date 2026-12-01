@@ -20,7 +20,14 @@ class TextToSpeechSpeaker:
 
     def _run_worker(self):
         """Worker loop that initializes pyttsx3 within its own thread context."""
+        com_initialized = False
         try:
+            try:
+                import pythoncom
+                pythoncom.CoInitialize()
+                com_initialized = True
+            except Exception:
+                pass
             import pyttsx3
             engine = pyttsx3.init()
             engine.setProperty('rate', self.rate)
@@ -29,7 +36,7 @@ class TextToSpeechSpeaker:
             # Select clear English voice if available
             voices = engine.getProperty('voices')
             for v in voices:
-                if "english" in v.name.lower() or "david" in v.name.lower() or "zira" in v.name.lower():
+                if "english" in v.name.lower() or "david" in v.name.lower() or "zira" in v.name.lower() or "heera" in v.name.lower():
                     engine.setProperty('voice', v.id)
                     break
         except Exception as e:
@@ -51,6 +58,13 @@ class TextToSpeechSpeaker:
                 continue
             except Exception as ex:
                 logging.error(f"TTS Speech error: {ex}")
+
+        if com_initialized:
+            try:
+                import pythoncom
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
 
     def speak(self, text: str, deduplicate: bool = True):
         """Enqueue text to be spoken asynchronously."""
