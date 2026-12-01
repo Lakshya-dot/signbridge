@@ -1,92 +1,119 @@
-# SignBridge v3.0: Complete 32-Sign ISL Cheatsheet
-**End-Semester Machine Learning Project (23RAI303)**  
+# SignBridge v4.3 — Complete 35-Sign ISL Gesture Cheat Sheet
+
+**Project:** SignBridge Bidirectional ISL Communication Studio (23RAI303)  
 **Authors:** Lakshya Yarlagadda & Eshaan Sai | **Evaluator:** Dr. Prakash Marimuthu K  
+**Model Vocabulary:** 36 Classes (35 Active ISL Signs + `IDLE` Rest State) | **Feature Space:** 89-D Kinematic & Anatomical Landmarks  
 
 ---
 
-## ⚡ Quick Rules for a 100% Flawless Live Demo
+## Live Demo Timing & Accuracy Rules (Read First!)
 
-1. **The 0.35s Hold-to-Commit Rule:** Hold your hand steady for **10 frames (~0.35 seconds)**. Look at the HUD card on the left: watch the blue progress bar fill to 100% until it flashes green: **`LOCKED: [SIGN]`**.
-2. **The 0.75s Cooldown Rule:** After a sign locks, the system ignores hand transitions for 0.75 seconds. **Do not rush!** Relax your hands or smoothly transition to the next gesture.
-3. **1-Hand vs 2-Hand Rule:**
-   - Single-hand signs (`YOU`, `I`, `GOOD`, `WHAT`, `PLEASE`) $\to$ Use **ONE hand** only; keep the other hand resting below the desk.
-   - Two-hand signs (`WHERE`, `HELP`, `HOSPITAL`, `DOCTOR`, `MEET`, `TODAY`) $\to$ Raise **BOTH hands** clearly into the camera frame at chest level.
-4. **Mistake Recovery:** If an accidental sign ever registers, tap **`[BACKSPACE]`** or **`[B]`** on your keyboard to instantly delete the last sign and re-synthesize the sentence!
-
----
-
-## 1. Greetings & Personal Introductions
-
-| Sign | Hands | Exact Hand Shape & Posture | Position & Orientation | English Translation Output |
-| :--- | :---: | :--- | :--- | :--- |
-| **`I`** | **1 Hand** | Index finger extended, other 4 fingers curled. | **Point downward/inward directly touching your chest/sternum.** | Single: *"I."* <br>Combo: *"I am feeling sick."* / *"I am good."* |
-| **`YOU`** | **1 Hand** | Index finger extended, other 4 fingers curled. | **Point straight forward directly at the laptop camera lens.** | Single: *"You."* <br>Combo: *"Where are you?"* / *"How are you?"* |
-| **`NAME`** | **2 Hands** | Index and middle fingers extended on both hands (forming an 'H' or 'U' shape). | **Tap the right index/middle fingers across the left index/middle fingers.** | Combo with YOU+WHAT: *"What is your name?"* <br>Combo with I: *"My name is..."* |
-| **`HOW`** | **2 Hands** | Both hands curved/cupped, palms facing downward initially. | **Roll both hands upward and forward together so palms end facing upward.** | Combo with YOU: *"How are you?"* |
-| **`NICE`** | **2 Hands** | Both hands completely flat and open (all 5 fingers extended). | **Left hand held flat horizontally (palm up). Right flat hand slides smoothly forward over the left palm.** | Combo with MEET+YOU: *"Nice to meet you."* |
-| **`MEET`** | **2 Hands** | Index fingers extended upright on both hands (pointing to ceiling), other fingers curled. | **Bring both hands from sides toward center until the knuckles/index fingers touch.** | Combo with NICE+YOU: *"Nice to meet you."* |
-| **`PLEASE`** | **1 Hand** | Right hand completely open and flat (palm facing inward). | **Place flat right hand on chest and make a gentle circular rubbing motion.** | Single: *"Please assist me."* <br>Combo: *"Could you please help me?"* |
-| **`THANK YOU`** | **1 Hand** | Right hand flat, fingertips touching your chin/lips. | **Move the flat hand smoothly outward and forward away from the chin towards the camera.** | Single: *"Thank you very much."* |
+1. **Motion Gate (Hold Still to Predict):** While your hands are moving into position, the HUD shows `MOVING (Hold still)`. Hold your hand(s) steady so wrist speed drops, letting the 5-frame strict majority filter (`>= 3/5` consistent frames) stabilize the sign.
+2. **0.85s Green Hold Bar (`Hold steady`):** Keep the gesture steady for **0.85 seconds** until the progress bar turns green and commits the sign (`LOCKED`).
+3. **1.20s Transition Cooldown:** After each committed sign, the system enters a **1.20s cooldown** so lowering or changing your hands into the next gesture will not misfire.
+4. **1-Hand vs 2-Hand Separation:**
+   - **1-Hand Signs (`YOU`, `I`, `YES`, `NO`, `GOOD`, `BAD`, `STOP`, `WHAT`, `POLICE`, etc.):** Keep your non-signing hand completely below camera view so the bimanual detector does not activate.
+   - **2-Hand Signs (`WHERE`, `HELP`, `HOSPITAL`, `DOCTOR`, `BUS`, `MEDICINE`, `TODAY`, `MEET`, `WHEN`, etc.):** Bring **BOTH hands** cleanly into frame at chest/shoulder height.
+5. **Random Forest vs SVM (RBF Kernel) Toggle:**
+   - **`Random Forest` (Default — 99.31% test acc / 99.54% CV):** Fast tree ensemble (`~1.3 ms` tree traversal), forgiving of slight natural camera/hand variation.
+   - **`SVM (RBF Kernel)` (99.46% test acc / 99.61% CV):** Stricter curved decision boundary in scaled 89-D feature space — great for separating very close finger shapes like `I` vs `YOU`, `HOSPITAL` vs `WHEN`, or `STOP` vs `WHAT`.
+6. **Quick Recovery:** Click **Undo Last** (or press `[BACKSPACE]`/`[B]` in OpenCV HUD) to remove an accidental gloss immediately.
 
 ---
 
-## 2. Questions & Interrogatives (Wh-Signs)
+## Confusable Sign Pairs Fixed in v4.3 (Quick Distinction Guide)
 
-| Sign | Hands | Exact Hand Shape & Posture | Position & Orientation | English Translation Output |
-| :--- | :---: | :--- | :--- | :--- |
-| **`WHERE`** | **2 Hands** | **BOTH hands open (all fingers extended), palms facing UPWARD to ceiling.** | **Hold both hands side-by-side at mid-chest level, shaking/tilting gently side to side.** | Combo with YOU: **`"Where are you?"`** <br>Combo with HOSPITAL: *"Where is the nearest hospital?"* |
-| **`WHAT`** | **1 Hand** | Single right hand open, palm facing up/camera. | **Hold one hand at chest level, shaking palm slightly side to side.** | Single: *"What is that?"* <br>Combo with YOU: *"What are you doing?"* |
-| **`WHEN`** | **2 Hands** | Both index fingers extended pointing horizontally toward each other. | **Bring index fingertips together in center until they touch horizontally.** | Single: *"When is it?"* <br>Combo with YOU: *"When will you arrive?"* |
-| **`WHY`** | **1 Hand** | Form a "Y" hand (Thumb and Pinky extended, middle 3 fingers curled into fist). | **Touch thumb/knuckle near your right temple and pull outward slightly.** | Single: *"Why?"* <br>Combo with YOU: *"Why are you doing that?"* |
-
----
-
-## 3. Medical & Emergency Triage
-
-| Sign | Hands | Exact Hand Shape & Posture | Position & Orientation | English Translation Output |
-| :--- | :---: | :--- | :--- | :--- |
-| **`HELP`** | **2 Hands** | **Left hand flat palm facing UP. Right hand forms a closed FIST with thumb upright.** | **Rest the closed RIGHT fist firmly on top of the open flat LEFT palm.** | Single: **`"Please help me!"`** <br>Combo with EMERGENCY: *"Emergency! Please help me!"* |
-| **`HOSPITAL`** | **2 Hands** | Both index fingers extended, all other fingers curled into fists. | **Cross both index fingers at right angles in front of chest to form a PLUS sign (`+`).** | Single: *"Hospital."* <br>Combo with WHERE: **`"Where is the nearest hospital?"`** |
-| **`DOCTOR`** | **2 Hands** | Left arm extended flat (palm up). Right index and middle fingers extended. | **Tap the right index/middle fingertips onto the left inner wrist (checking pulse).** | Single: *"The doctor."* <br>Combo with WHERE: *"Where can I find a doctor?"* <br>Combo with CALL: *"Please call a doctor immediately."* |
-| **`EMERGENCY`** | **2 Hands** | Both hands form closed fists at shoulder level. | **Shake/wave both fists rapidly side-to-side near upper chest/shoulders.** | Single: **`"Emergency! Please assist!"`** |
-| **`FEVER`** | **1 Hand** | Right hand flat and open. | **Place the BACK of your right hand flat against your forehead.** | Single: **`"I have a high fever."`** |
-| **`SICK`** | **1 Hand** | Right index finger extended or middle finger slightly bent. | **Touch fingertips to your forehead/temple with head slightly tilted.** | Single: **`"I am feeling sick."`** |
-| **`PAIN`** | **2 Hands** | Both index fingers extended pointing toward each other horizontally. | **Hold in front of chest and twist wrists sharply back and forth.** | Single: **`"I am experiencing severe pain."`** |
-| **`MEDICINE`** | **2 Hands** | Left hand flat palm up. Right hand fingers curled or middle finger bent into palm. | **Circular grinding motion of right fingertips into the center of the left palm (mortar/pestle).** | Combo with NEED: **`"I need my medicine."`** |
-| **`TIRED`** | **2 Hands** | Both hands curved/clawed, fingertips resting against upper chest. | **Drop both hands downward and let wrists droop limply against chest.** | Single: **`"I am feeling very tired."`** |
+| Pair | Key Difference to Show Clearly on Camera |
+| :--- | :--- |
+| **`I`** vs **`YOU`** | **`I`**: Point index **inward across/toward your chest** (`1-Hand`). <br>**`YOU`**: Point index **straight forward toward the camera lens** (`1-Hand`). |
+| **`STOP`** vs **`WHAT`** | **`STOP`**: Open hand held **vertically upright**, fingers pointing to **ceiling**, palm pushing toward camera (`1-Hand`). <br>**`WHAT`**: Open hand held **horizontally**, palm facing **UPWARD to the ceiling** (`1-Hand`). |
+| **`HOSPITAL`** vs **`WHEN`** vs **`MEET`** | **`HOSPITAL`**: Both index fingers **crossed at middle knuckles like a `+` sign** (`2-Hand`). <br>**`WHEN`**: Both index **fingertips touch horizontally tip-to-tip** (`2-Hand`). <br>**`MEET`**: Both index fingers **upright & vertical**, knuckles touching side-by-side (`2-Hand`). |
+| **`YES`** vs **`GOOD`** vs **`NO`** | **`YES`**: Closed upright **fist** near shoulder/upper chest (`1-Hand`). <br>**`GOOD` / `OKAY`**: Clear **thumbs-up** (`1-Hand`). <br>**`NO`**: **Index + middle fingertips snapped against thumb** (`1-Hand`). |
+| **`EMERGENCY`** vs **`BUS`** | **`EMERGENCY`**: Two fists raised **high near shoulders/head** (`2-Hand`). <br>**`BUS`**: Two fists held **mid-chest width apart** gripping a steering wheel (`2-Hand`). |
 
 ---
 
-## 4. Everyday Needs, Desires & Polite Commands
+## 1. Basic Conversation, Greetings & Replies (15 Signs)
 
-| Sign | Hands | Exact Hand Shape & Posture | Position & Orientation | English Translation Output |
-| :--- | :---: | :--- | :--- | :--- |
-| **`WATER`** | **1 Hand** | Form a 'W' hand (Index, Middle, and Ring fingers extended upright; thumb holds pinky). | **Tap the side of your index finger against your chin twice.** | Single: **`"I need water."`** <br>Combo with WHERE: *"Where can I find drinking water?"* |
-| **`FOOD` / `EAT`** | **1 Hand** | Pinched hand shape (all 5 fingertips touching together). | **Tap the pinched fingertips against your lips/mouth twice.** | Single: **`"I want food."`** <br>Combo with I: *"I want to eat food."* |
-| **`WANT`** | **1 Hand** | Hand open, fingers curved slightly into claws (palms up). | **Pull hand inward toward your chest while slightly curling fingers.** | Combo with WATER: *"I want some water, please."* |
-| **`NEED`** | **1 Hand** | Index finger bent into a hook/crook (like a question mark). | **Drop wrist downward sharply in front of chest.** | Combo with MEDICINE: *"I need my medicine."* |
-| **`GOOD`** | **1 Hand** | Right hand forms a clear **THUMBS UP** (thumb pointing up, 4 fingers curled into fist). | **Hold firmly at mid-chest level.** | Single: **`"I am doing good."`** |
-| **`BAD`** | **1 Hand** | Right hand forms a clear **THUMBS DOWN** (thumb pointing down). | **Hold firmly at mid-chest level.** | Single: **`"Something is wrong."`** |
-| **`HAPPY`** | **2 Hands** | Both hands flat and open, palms facing inward toward chest. | **Brush both open palms upward against chest repeatedly with a cheerful motion.** | Single: **`"I am feeling happy."`** |
-| **`STOP`** | **1 Hand** | Right hand completely open and vertical, fingers pointing straight up to ceiling. | **Push open palm firmly outward toward the camera like a traffic police stop signal.** | Single: **`"Please stop."`** |
-
----
-
-## 5. Time & Calendar Indicators
-
-| Sign | Hands | Exact Hand Shape & Posture | Position & Orientation | English Translation Output |
-| :--- | :---: | :--- | :--- | :--- |
-| **`TODAY`** | **2 Hands** | **Option A:** Both hands form 'Y' shape (thumb and pinky extended, middle 3 curled). <br>**Option B:** Both open palms facing **DOWNWARD**. | **Drop both hands downward simultaneously in front of chest.** | Single: *"Today."* <br>Combo with HOT: *"It is hot today."* <br>Combo with COLD: *"It is cold today."* |
-| **`TOMORROW`** | **1 Hand** | Right hand in fist with thumb extended. | **Touch thumb tip to your right cheek/jaw and flick it forward away from face.** | Combo with MEET: *"We will meet tomorrow."* |
+| Sign | Hands | Exact Hand Shape & Position | Example Output Sentence(s) |
+| :--- | :---: | :--- | :--- |
+| **`I`** | **1-Hand** | Right index finger extended, other 4 curled; **point inward across/to center of chest**. | *"I."* / *"I am feeling sick."* / *"I need help."* |
+| **`YOU`** | **1-Hand** | Right index finger extended, other 4 curled; **point straight forward at the camera lens**. | *"You."* / *"How are you?"* / *"Where are you?"* |
+| **`YES`** | **1-Hand** | Right hand closed in an **upright fist** near shoulder/upper chest. | *"Yes, please."* / *"Yes, that is fine."* |
+| **`NO`** | **1-Hand** | Pinch/snap **index & middle fingertips together against thumb** (bird-beak shape). | *"No, thank you."* / *"No, please stop."* |
+| **`GOOD`** (`OKAY`) | **1-Hand** | Right fist with **THUMB pointing straight UP** at mid-chest level. | *"I am doing good."* / *"Yes, that is fine."* |
+| **`BAD`** (`WRONG`) | **1-Hand** | Right fist with **THUMB pointing straight DOWN** at mid-chest level. | *"Something is wrong."* |
+| **`STOP`** (`WAIT`) | **1-Hand** | Right palm completely open, **vertical**, fingers straight **up** to ceiling, palm facing camera. | *"Please stop."* / *"No, please stop."* |
+| **`PLEASE`** | **1-Hand** | Open flat right palm placed **inward over center of chest**. | *"Could you please help me?"* / *"Water, please."* |
+| **`THANK YOU`** | **1-Hand** | Flat right hand with **fingertips near chin/mouth**, moving smoothly forward toward listener. | *"Thank you very much."* / *"Thank you, doctor."* |
+| **`NAME`** | **2-Hand** | Extend **index + middle fingers** on both hands and **tap/cross them near chest**. | *"What is your name?"* (`YOU + NAME + WHAT`) |
+| **`HOW`** | **2-Hand** | Both hands curved/cupped side-by-side at chest height, rolling palms upward. | *"How are you?"* (`YOU + HOW`) |
+| **`NICE`** | **2-Hand** | Left palm flat upward; **slide flat right palm forward over left palm**. | *"Nice to meet you."* (`NICE + MEET + YOU`) |
+| **`MEET`** | **2-Hand** | Both index fingers extended **upright (vertical)**, brought together at chest center. | *"Nice to meet you."* / *"We will meet tomorrow."* |
+| **`HAPPY`** | **2-Hand** | Both flat open palms held against chest facing inward, angled gently upward. | *"I am feeling happy."* |
+| **`IDLE`** | **0 / Rest** | Hands lowered out of frame or relaxed down by sides (resets frame buffer). | *(Awaiting next sign)* |
 
 ---
 
-## 🏆 Top 5 Power Combos for Your Live Demo to Sir
+## 2. Questions & Time Words (6 Signs)
 
-| Combo Sequence | Gestures to Perform in Order | Synthesized English Spoken Aloud |
+| Sign | Hands | Exact Hand Shape & Position | Example Output Sentence(s) |
+| :--- | :---: | :--- | :--- |
+| **`WHERE`** | **2-Hand** | Raise **BOTH open palms facing UPWARD to the ceiling** side-by-side at chest level. | *"Where are you?"* / *"Where is the nearest hospital?"* |
+| **`WHAT`** | **1-Hand** | Hold **ONE open right palm facing UPWARD** at chest level (left hand out of frame). | *"What is that?"* / *"What is your name?"* |
+| **`WHEN`** | **2-Hand** | Extend both index fingers horizontally and **touch their fingertips together at center**. | *"When will it be ready?"* / *"When will the bus arrive?"* |
+| **`WHY`** | **1-Hand** | Form a **`Y` handshape** (thumb + pinky extended, 3 middle fingers curled) **high near temple/head**. | *"Why are you doing that?"* |
+| **`TODAY`** (`NOW`) | **2-Hand** | Both hands form **`Y` shapes** (thumb + pinky out) or flat palms **downward** at lower chest. | *"I am sick today."* / *"I have a fever today."* |
+| **`TOMORROW`** | **1-Hand** | Fist with **thumb extended near right cheek/jaw** (`A`/thumb hand high near face). | *"We will meet tomorrow."* |
+
+---
+
+## 3. Daily Needs & Desires (4 Signs)
+
+| Sign | Hands | Exact Hand Shape & Position | Example Output Sentence(s) |
+| :--- | :---: | :--- | :--- |
+| **`WATER`** | **1-Hand** | Raise **3 middle fingers (`W` shape: index, middle, ring)** near **chin**. | *"I need drinking water."* / *"Water, please."* |
+| **`FOOD`** (`EAT`) | **1-Hand** | **Pinch all 5 fingertips together** and hold near **lips/mouth**. | *"I would like some food."* / *"Where can I find food?"* |
+| **`WANT`** | **1-Hand** | Open hand with **all fingers gently curled inward like a claw**, palm up at chest. | *"I want some water, please."* / *"I want food."* |
+| **`NEED`** | **1-Hand** | Index finger **bent into a sharp hook/question-mark shape** in front of chest (other fingers curled). | *"I need help."* / *"I need my medicine."* |
+
+---
+
+## 4. Hospitals, Doctors & Emergency Triage (9 Signs)
+
+| Sign | Hands | Exact Hand Shape & Position | Example Output Sentence(s) |
+| :--- | :---: | :--- | :--- |
+| **`HELP`** | **2-Hand** | **Flat left palm facing UP** + **closed right fist with thumb UP resting firmly on top**. | *"Please help me!"* / *"Doctor, please help me."* |
+| **`HOSPITAL`** | **2-Hand** | Cross **both extended index fingers at middle joints like a `+` plus sign** in front of chest. | *"Where is the nearest hospital?"* |
+| **`DOCTOR`** | **2-Hand** | Left arm/palm flat **upward**; tap **right index + middle fingertips onto left inner wrist** (pulse). | *"I need to see a doctor."* / *"Where can I find a doctor?"* |
+| **`EMERGENCY`** | **2-Hand** | Raise **BOTH closed fists high near shoulder/head height** (`y` near shoulder/chin level). | *"Emergency! Please help me!"* |
+| **`SICK`** | **1-Hand** | Touch **index/middle fingertips to your forehead/temple** (`1-Hand` near upper head). | *"I am feeling sick."* / *"I am sick today."* |
+| **`FEVER`** | **1-Hand** | Place the **back of your open flat right hand against your forehead**. | *"I have a high fever."* / *"I have a fever today."* |
+| **`PAIN`** | **2-Hand** | Point **both extended index fingers inward toward each other** at mid-chest with a small gap. | *"I am experiencing severe pain."* |
+| **`MEDICINE`** | **2-Hand** | **Left palm flat UP**; press/rub **right thumb/curved fingertip into center of left palm**. | *"I need my medicine."* / *"Medicine, please."* |
+| **`TIRED`** | **2-Hand** | Both open curved palms pressed inward against upper chest, fingers curled gently toward chest. | *"I am feeling very tired."* |
+
+---
+
+## 5. Police Stations & Bus / Transit Desks (2 Public-Desk Signs)
+
+| Sign | Hands | Exact Hand Shape & Position | Example Output Sentence(s) |
+| :--- | :---: | :--- | :--- |
+| **`POLICE`** | **1-Hand** | Place your **open flat right hand across your chest/left shoulder badge position** (`1-Hand` high near left shoulder). | *"Where is the police station?"* / *"Please call the police!"* |
+| **`BUS`** | **2-Hand** | Hold **BOTH closed fists side-by-side at mid-chest level** (`x ~ 0.35` & `0.65`) gripping a steering wheel. | *"Where is the bus station?"* / *"When will the bus arrive?"* |
+
+---
+
+## Live Presentation Demo Combos (Guaranteed High-Confidence Sequences)
+
+| Scenario | Sign Sequence to Perform | Synthesized English (Also Native Hindi / Telugu / Tamil) |
 | :--- | :--- | :--- |
-| **1. The Introduction** | 1. `NICE` (slide right palm over left palm) <br>2. `MEET` (touch two upright index fingers) <br>3. `YOU` (point index at camera) | **`"Nice to meet you."`** |
-| **2. The Well-being Check** | 1. `YOU` (point index forward) <br>2. `HOW` (roll cupped hands upward) | **`"How are you?"`** |
-| **3. The Crucial Question** | 1. `YOU` (point index forward) <br>2. `WHERE` (raise BOTH hands open, palms facing UP) | **`"Where are you?"`** |
-| **4. The Medical Emergency** | 1. `HELP` (rest right fist on left flat palm) <br>2. `EMERGENCY` (wave both fists near shoulders) | **`"Emergency! Please help me!"`** |
-| **5. The Hospital Triage** | 1. `HOSPITAL` (cross index fingers `+`) <br>2. `WHERE` (raise both open palms UP) | **`"Where is the nearest hospital?"`** |
+| **1. Medical Emergency** | `HELP` → `EMERGENCY` | `"Emergency! Please help me!"` |
+| **2. Hospital Triage** | `I` → `FEVER` → `TODAY` | `"I have a high fever today."` |
+| **3. Asking for Hospital** | `HOSPITAL` → `WHERE` | `"Where is the nearest hospital?"` |
+| **4. Asking for Doctor** | `DOCTOR` → `WHERE` | `"Where can I find a doctor?"` |
+| **5. Police Desk** | `POLICE` → `WHERE` | `"Where is the police station?"` |
+| **6. Bus Counter** | `BUS` → `WHERE` *(or `BUS` → `WHEN`)* | `"Where is the bus station?"` / `"When will the bus arrive?"` |
+| **7. Basic Greeting** | `NICE` → `MEET` → `YOU` | `"Nice to meet you."` |
+| **8. Name Question** | `YOU` → `NAME` → `WHAT` | `"What is your name?"` |
+| **9. Two-Way Reply Demo** | Search **`YES`**, **`NO`**, **`OKAY`**, **`DOCTOR`**, or **`STOP`** in **Search Sign to Reply Back** | Displays the ISL GIF + skeleton pose diagram + camera verification so the hearing clerk replies cleanly in ISL, or clicks **Press to Speak** for live captions. |
