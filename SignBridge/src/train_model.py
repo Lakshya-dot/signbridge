@@ -63,8 +63,8 @@ def train_and_evaluate(dataset_path: str = "SignBridge/data/dataset.npz", output
 
     # 4. Models Configuration (Optimized for high accuracy & sub-5ms CPU latency)
     models = {
-        "Random Forest": RandomForestClassifier(n_estimators=150, max_depth=18, random_state=42, n_jobs=-1),
-        "SVM (RBF Kernel)": SVC(C=10.0, kernel='rbf', gamma='scale', probability=True, random_state=42),
+        "Random Forest": RandomForestClassifier(n_estimators=220, max_depth=None, min_samples_leaf=1, random_state=42, n_jobs=-1),
+        "SVM (RBF Kernel)": SVC(C=18.0, kernel='rbf', gamma='scale', probability=True, random_state=42),
         "MLP Classifier": MLPClassifier(hidden_layer_sizes=(128, 64), max_iter=300, random_state=42)
     }
 
@@ -80,7 +80,7 @@ def train_and_evaluate(dataset_path: str = "SignBridge/data/dataset.npz", output
         
         # Fast CV scoring (using non-probabilistic fast mode for SVM CV)
         if name == "SVM (RBF Kernel)":
-            fast_svm = SVC(C=10.0, kernel='rbf', gamma='scale', random_state=42)
+            fast_svm = SVC(C=18.0, kernel='rbf', gamma='scale', random_state=42)
             cv_scores = cross_val_score(fast_svm, X_train_scaled, y_train, cv=3, scoring='accuracy', n_jobs=-1)
         else:
             cv_scores = cross_val_score(model, X_train_scaled, y_train, cv=cv, scoring='accuracy', n_jobs=-1)
@@ -166,20 +166,49 @@ def train_and_evaluate(dataset_path: str = "SignBridge/data/dataset.npz", output
     importances = rf_model.feature_importances_
     indices = np.argsort(importances)[::-1][:15]
 
-    feature_labels = [
-        f"Feat #{i}: " + (
-            "Inter-wrist Distance" if i == 74 else
-            "Wrist Vert Offset" if i == 75 else
-            "Fist-Palm Contact" if i == 78 else
-            "Palm Normal Align" if i == 79 else
-            "Index Tip Z (Depth)" if i == 35 or i == 72 else
-            "Palm Normal Y (Facing)" if i == 30 or i == 67 else
-            "Thumb-Index Pinch" if i == 33 or i == 70 else
-            "Hand Presence" if i in [74, 75] else
-            f"Joint Angle #{i%15}" if i < 30 else
-            f"Extension Ratio #{i%5}"
-        ) for i in indices[::-1]
-    ]
+    def _feat_name(idx: int) -> str:
+        def _hand_sub(prefix: str, h_i: int) -> str:
+            fingers = ["Thumb", "Index", "Middle", "Ring", "Pinky"]
+            if h_i < 5:
+                return f"{prefix} {fingers[h_i]} Ext Ratio"
+            if h_i < 20:
+                return f"{prefix} Joint Angle #{h_i - 5}"
+            if h_i < 25:
+                return f"{prefix} Tip-Wrist Dist ({fingers[h_i - 20]})"
+            if h_i < 29:
+                return f"{prefix} Finger Spread #{h_i - 25}"
+            if h_i < 32:
+                return f"{prefix} Palm Normal {'XYZ'[h_i - 29]}"
+            if h_i == 32:
+                return f"{prefix} Aperture"
+            if h_i == 33:
+                return f"{prefix} Pinch Span"
+            return f"{prefix} Index Dir {'XYZ'[h_i - 34]}"
+
+        if idx < 37:
+            return _hand_sub("L-Hand", idx)
+        if idx < 74:
+            return _hand_sub("R-Hand", idx - 37)
+        tail = {
+            74: "L-Hand Presence",
+            75: "R-Hand Presence",
+            76: "Inter-Wrist Dist",
+            77: "Wrist Vert Offset",
+            78: "Wrist Horiz Offset",
+            79: "Index Tip Dist",
+            80: "Fist-Palm Contact",
+            81: "Palm Normal Align",
+            82: "Pinky-Pinky Span",
+            83: "L-Wrist Rel Nose Y",
+            84: "L-Wrist Rel Nose Z",
+            85: "L-Index Rel Nose Y",
+            86: "R-Wrist Rel Nose Y",
+            87: "R-Wrist Rel Nose Z",
+            88: "R-Index Rel Nose Y",
+        }
+        return tail.get(idx, f"Feature #{idx}")
+
+    feature_labels = [f"#{i}: {_feat_name(i)}" for i in indices[::-1]]
 
     plt.figure(figsize=(11, 6), dpi=300)
     plt.title('Top 15 Most Discriminative Geometric Features (Random Forest)', fontsize=13, fontweight='bold', pad=15)

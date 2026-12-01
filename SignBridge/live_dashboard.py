@@ -56,7 +56,7 @@ class SignBridgeDashboard:
         self.active_model = self.rf_model
 
         # Load verified metrics for telemetry UI
-        self._rf_acc_pct, self._svm_acc_pct = 99.3, 99.5
+        self._rf_acc_pct, self._svm_acc_pct = 98.2, 98.8
         metrics_path = os.path.join(os.path.dirname(models_dir), "results", "metrics_summary.json")
         if os.path.exists(metrics_path):
             try:
@@ -183,9 +183,10 @@ class SignBridgeDashboard:
             self._update_translations()
             self.tts.speak(f"Language set to {self.current_lang.capitalize()}")
 
-    def _fast_predict_proba(self, feat_scaled: np.ndarray) -> np.ndarray:
-        """Ultra-fast single-sample probability prediction (~1.3ms for RF vs ~300ms with n_jobs=-1)."""
-        if self.active_model_name == "Random Forest" and self._rf_trees is not None:
+    def _fast_predict_proba(self, feat_scaled: np.ndarray, model_name: str = None) -> np.ndarray:
+        """Ultra-fast single-sample probability prediction (~1.5ms RF / ~0.8ms SVM)."""
+        target = model_name or self.active_model_name
+        if target == "Random Forest" and self._rf_trees is not None:
             x32 = feat_scaled.astype(np.float32, copy=False)
             out = np.zeros(len(self.classes), dtype=np.float64)
             for tr in self._rf_trees:
@@ -193,7 +194,8 @@ class SignBridgeDashboard:
                 v = tr.value[leaf, 0]
                 out += v / v.sum()
             return out / len(self._rf_trees)
-        return self.active_model.predict_proba(feat_scaled)[0]
+        model_obj = self.rf_model if target == "Random Forest" else self.svm_model
+        return model_obj.predict_proba(feat_scaled)[0]
 
     def get_telemetry(self) -> dict:
         now = time.time()
@@ -205,9 +207,9 @@ class SignBridgeDashboard:
             hold_pct = 0
 
         model_desc = (
-            f"Random Forest (150 Trees · Gini Split · {self._rf_acc_pct:.1f}% Test Acc · ~1.3ms)"
+            f"Random Forest (220 Trees · Gini Split · {self._rf_acc_pct:.1f}% Test Acc · ~1.5ms)"
             if self.active_model_name == "Random Forest"
-            else f"SVM (RBF Kernel · High-Margin Hyperplane · {self._svm_acc_pct:.1f}% Test Acc · ~2.1ms)"
+            else f"SVM (RBF Kernel · C=18 Hyperplane · {self._svm_acc_pct:.1f}% Test Acc · ~0.8ms)"
         )
         return {
             "fps": round(self.fps, 1),
@@ -486,8 +488,13 @@ class SignBridgeDashboard:
             if ml_sign == "WHAT" and two_hand_grace and ml_conf < 0.78:
                 ml_conf *= 0.65
 
-            # True ML-First Ensemble Decision:
-            # Trust Random Forest / SVM when confident (>= 0.62); kinematics only breaks exact close depth/contact pairs
+            # Dual-Classifier + Kinematic Corroboration (sharp calibrated confidence when models agree)
+            sec_name = "SVM (RBF)" if self.active_model_name == "Random Forest" else "Random Forest"
+            sec_probs = self._fast_predict_proba(feat_scaled, sec_name)
+            sec_idx = int(np.argmax(sec_probs))
+            sec_sign = self.classes[sec_idx]
+            sec_conf = float(sec_probs[sec_idx])
+
             ml_kin_prob = float(probs[self.classes.index(kin_sign)]) if kin_sign in self.classes else 0.0
             tie_pairs = ({"I", "YOU"}, {"STOP", "WHAT"}, {"HOSPITAL", "WHEN"}, {"STOP", "PLEASE", "POLICE"})
             is_tie_pair = any(ml_sign in grp and kin_sign in grp for grp in tie_pairs)
@@ -498,10 +505,11 @@ class SignBridgeDashboard:
             elif kin_sign != "IDLE" and is_tie_pair and kin_conf >= 0.89:
                 best_sign = kin_sign
                 confidence = max(ml_conf, kin_conf)
-            elif ml_sign != "IDLE" and ml_conf >= 0.60:
+            elif ml_sign != "IDLE" and ml_conf >= 0.56:
                 best_sign = ml_sign
-                confidence = min(0.99, ml_conf + (0.06 if kin_sign == ml_sign else 0.0))
-            elif kin_conf >= 0.92 and kin_sign != "IDLE" and ml_kin_prob >= 0.20:
+                bonus = (0.08 if sec_sign == ml_sign and sec_conf >= 0.55 else 0.0) + (0.06 if kin_sign == ml_sign else 0.0)
+                confidence = min(0.99, max(ml_conf, sec_conf if sec_sign == ml_sign else ml_conf) + bonus)
+            elif kin_conf >= 0.92 and kin_sign != "IDLE" and (ml_kin_prob >= 0.20 or sec_sign == kin_sign):
                 best_sign = kin_sign
                 confidence = kin_conf
             elif ml_conf >= kin_conf:
