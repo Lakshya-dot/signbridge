@@ -1,38 +1,42 @@
 """
-SignBridge Assistive Communication Terminal (v3.5)
-A human-centered, clinical-grade assistive communication platform bridging Deaf signers
-and hearing non-signers using a standard laptop webcam and classical machine learning.
+SignBridge - Bidirectional Indian Sign Language Communication App (v4.0)
+Clean, human-centered white interface designed for real-world public spaces
+(Hospitals, Police Stations, Railway Counters) & interactive ISL learning.
 
-Designed specifically to address the core problem statement:
-"Deaf and hard-of-hearing people often cannot communicate easily with people who do not know sign language,
-and interpreters are scarce."
+Modes:
+1. Translator Mode (Two-Way Conversation):
+   - Deaf Signer -> Hearing Person: Live webcam sign detection, English & pure native script
+     (Hindi, Telugu, Tamil) sentence synthesis + spoken voice output.
+   - Hearing Person -> Deaf Signer:
+     (a) Search & Reply in Sign Language: Type any reply (e.g. "okay", "wait", "water",
+         "medicine", "doctor") to see how to sign it with step-by-step posture guidance
+         and live camera verification.
+     (b) Voice Reply (Speech-to-Text): Speak into the mic to show large readable captions.
+2. Learn ISL Game Mode:
+   - Fun interactive practice game with random sign challenges and +10 score points.
 """
 
 import os
 import sys
 import time
-import json
 import threading
 import cv2
-import numpy as np
-from datetime import datetime
-from flask import Flask, Response, jsonify, request, send_file, render_template_string
 import webbrowser
+from flask import Flask, Response, jsonify, request, send_file, render_template_string
 
-# Add parent dir to path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from SignBridge.live_dashboard import SignBridgeDashboard
 
 app = Flask(__name__)
 
-# Global Dashboard Instance and Camera Frame Holder
 dashboard = None
 camera_lock = threading.Lock()
 frame_cond = threading.Condition(camera_lock)
 current_frame_bytes = None
 frame_seq_id = 0
 is_running = True
+
 
 def camera_stream_worker():
     global current_frame_bytes, frame_seq_id, is_running, dashboard
@@ -46,7 +50,6 @@ def camera_stream_worker():
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
     cap.set(cv2.CAP_PROP_FPS, 30)
 
-    # Async frame grabber so cap.read() never blocks MediaPipe/ML inference
     latest_raw = {"frame": None, "seq": 0}
     raw_cond = threading.Condition()
 
@@ -61,10 +64,8 @@ def camera_stream_worker():
             else:
                 time.sleep(0.01)
 
-    grab_thread = threading.Thread(target=_grab_loop, daemon=True)
-    grab_thread.start()
-
-    print("[SignBridge Web] Async High-FPS camera streaming pipeline initialized.")
+    threading.Thread(target=_grab_loop, daemon=True).start()
+    print("[SignBridge Web] Clean white-theme communication app initialized.")
     last_grabbed_seq = 0
 
     while is_running and cap.isOpened():
@@ -76,10 +77,9 @@ def camera_stream_worker():
             frame = latest_raw["frame"]
             last_grabbed_seq = latest_raw["seq"]
 
-        frame = cv2.flip(frame, 1)  # Mirror view
+        frame = cv2.flip(frame, 1)
         annotated = dashboard.process_frame(frame, render_opencv_hud=False)
 
-        # Downscale to 960x540 (16:9 HD) for ~4ms fast MJPEG encoding & low latency
         if annotated.shape[1] > 960:
             annotated = cv2.resize(annotated, (960, 540), interpolation=cv2.INTER_AREA)
 
@@ -92,6 +92,7 @@ def camera_stream_worker():
 
     cap.release()
     print("[SignBridge Web] Camera stream closed.")
+
 
 def generate_mjpeg():
     global current_frame_bytes, frame_seq_id
@@ -107,1461 +108,1447 @@ def generate_mjpeg():
         yield (b'--frame\r\n'
                b'Content-Type: image/jpeg\r\n\r\n' + frame_data + b'\r\n')
 
-# ----------------- MODERN AESTHETIC FLOWY HTML -----------------
+
 HTML_PAGE = """<!DOCTYPE html>
-<html lang="en" data-theme="clinical">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SignBridge · Assistive Communication Terminal</title>
-    <!-- Modern Sans & Native Indian Fonts -->
+    <title>SignBridge — Two-Way Sign Language Communicator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@500;700;800&family=Noto+Sans+Telugu:wght@500;700;800&family=Noto+Sans+Tamil:wght@500;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@500;700&family=Noto+Sans+Telugu:wght@500;700&family=Noto+Sans+Tamil:wght@500;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    
-    <style>
-        /* ================= COLOR THEMES ================= */
-        :root[data-theme="clinical"] {
-            --bg-base: #F8FAFB;
-            --bg-surface: #FFFFFF;
-            --bg-surface-subtle: #F1F5F7;
-            --border-color: #E2E8F0;
-            --border-highlight: #CBD5E1;
-            --text-heading: #0F172A;
-            --text-body: #334155;
-            --text-muted: #64748B;
-            
-            --teal-deep: #0F3D39;        /* Primary Pine */
-            --teal-surface: #E8F5F3;     /* Mint Tint */
-            --teal-text: #0D332F;
-            --teal-accent: #059669;
-            
-            --amber-warm: #D97706;       /* Warm Ochre */
-            --amber-surface: #FEF3C7;    /* Warm Amber Tint */
-            --amber-text: #92400E;
-            
-            --green-active: #10B981;
-            --danger: #EF4444;
-            --shadow-card: 0 4px 20px -2px rgba(15, 61, 57, 0.05), 0 0 0 1px rgba(0, 0, 0, 0.04);
-            --shadow-hero: 0 12px 36px -4px rgba(15, 61, 57, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04);
-            --shadow-float: 0 10px 25px -5px rgba(0, 0, 0, 0.1);
-        }
 
-        :root[data-theme="dark"] {
-            --bg-base: #0B111A;
-            --bg-surface: #141C28;
-            --bg-surface-subtle: #1C2638;
-            --border-color: #27354A;
-            --border-highlight: #3B4D66;
-            --text-heading: #F8FAFC;
-            --text-body: #CBD5E1;
-            --text-muted: #94A3B8;
-            
-            --teal-deep: #10B981;
-            --teal-surface: rgba(16, 185, 129, 0.12);
-            --teal-text: #34D399;
-            --teal-accent: #34D399;
-            
-            --amber-warm: #F59E0B;
-            --amber-surface: rgba(245, 158, 11, 0.12);
-            --amber-text: #FBBF24;
-            
-            --green-active: #10B981;
-            --danger: #EF4444;
-            --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.06);
-            --shadow-hero: 0 12px 36px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
-            --shadow-float: 0 10px 25px rgba(0, 0, 0, 0.5);
+    <style>
+        :root {
+            --bg-page: #F9FAFB;
+            --bg-white: #FFFFFF;
+            --bg-subtle: #F3F4F6;
+            --border: #E5E7EB;
+            --border-strong: #D1D5DB;
+
+            --text-dark: #111827;
+            --text-body: #374151;
+            --text-muted: #6B7280;
+
+            --teal: #0F766E;
+            --teal-soft: #F0FDFA;
+            --teal-border: #99F6E4;
+
+            --blue: #1D4ED8;
+            --blue-soft: #EFF6FF;
+            --blue-border: #BFDBFE;
+
+            --green: #15803D;
+            --green-soft: #F0FDF4;
+            --green-border: #BBF7D0;
+
+            --purple: #6D28D9;
+            --purple-soft: #F5F3FF;
+            --purple-border: #DDD6FE;
+
+            --red: #DC2626;
+            --shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+            --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.06);
         }
 
         * {
             box-sizing: border-box;
             margin: 0;
             padding: 0;
-            transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease;
         }
 
         body {
-            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-            background-color: var(--bg-base);
-            color: var(--text-body);
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: var(--bg-page);
+            color: var(--text-dark);
             min-height: 100vh;
             display: flex;
             flex-direction: column;
-            line-height: 1.5;
             -webkit-font-smoothing: antialiased;
         }
 
-        /* ================= ELEGANT TOP BAR ================= */
+        /* ================= CLEAN WHITE HEADER ================= */
         header {
-            background: var(--bg-surface);
-            border-bottom: 1px solid var(--border-color);
-            padding: 16px 36px;
+            background: var(--bg-white);
+            border-bottom: 1px solid var(--border);
+            padding: 14px 32px;
             display: flex;
             align-items: center;
             justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 14px;
             position: sticky;
             top: 0;
-            z-index: 50;
-            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+            z-index: 40;
         }
 
-        .brand-cluster {
-            display: flex;
-            align-items: center;
-            gap: 14px;
-        }
-
-        .brand-icon {
-            width: 44px;
-            height: 44px;
-            background: var(--teal-deep);
-            color: #FFFFFF;
-            border-radius: 12px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 20px;
-            box-shadow: 0 4px 12px rgba(15, 61, 57, 0.2);
-        }
-
-        .brand-title {
-            font-size: 21px;
-            font-weight: 800;
-            color: var(--text-heading);
-            letter-spacing: -0.4px;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-
-        .brand-tag {
-            font-size: 11px;
-            font-weight: 700;
-            text-transform: uppercase;
-            padding: 3px 8px;
-            border-radius: 6px;
-            letter-spacing: 0.5px;
-            background: var(--teal-surface);
-            color: var(--teal-text);
-        }
-
-        .brand-sub {
-            font-size: 12px;
-            color: var(--text-muted);
-            font-weight: 500;
-        }
-
-        .header-actions {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-
-        .nav-pill-btn {
-            background: var(--bg-surface-subtle);
-            border: 1px solid var(--border-color);
-            color: var(--text-heading);
-            padding: 8px 16px;
-            border-radius: 10px;
-            font-size: 13px;
-            font-weight: 600;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            cursor: pointer;
-            text-decoration: none;
-        }
-
-        .nav-pill-btn:hover {
-            border-color: var(--teal-deep);
-            background: var(--teal-surface);
-            color: var(--teal-text);
-            transform: translateY(-1px);
-        }
-
-        .live-status-pill {
-            background: var(--teal-surface);
-            border: 1px solid rgba(15, 61, 57, 0.15);
-            padding: 8px 14px;
-            border-radius: 10px;
-            font-size: 12px;
-            font-weight: 700;
-            color: var(--teal-text);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            font-family: 'JetBrains Mono', monospace;
-        }
-
-        .live-dot {
-            width: 8px;
-            height: 8px;
-            border-radius: 50%;
-            background: var(--green-active);
-            box-shadow: 0 0 8px var(--green-active);
-            animation: pulseDot 1.8s infinite;
-        }
-
-        @keyframes pulseDot {
-            0%, 100% { opacity: 1; transform: scale(1); }
-            50% { opacity: 0.4; transform: scale(1.2); }
-        }
-
-        /* ================= MISSION STRIP ================= */
-        .mission-strip {
-            background: var(--teal-surface);
-            border-bottom: 1px solid rgba(15, 61, 57, 0.1);
-            padding: 10px 36px;
-            font-size: 13px;
-            color: var(--teal-text);
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-
-        .mission-strip strong {
-            font-weight: 700;
-        }
-
-        /* ================= FLOWY MAIN WORKSPACE ================= */
-        main {
-            padding: 28px 36px;
-            max-width: 1540px;
-            margin: 0 auto;
-            width: 100%;
-            display: grid;
-            grid-template-columns: 1.18fr 0.82fr;
-            gap: 28px;
-            flex: 1;
-        }
-
-        @media (max-width: 1180px) {
-            main { grid-template-columns: 1fr; }
-        }
-
-        /* Modern Flowy Cards */
-        .flowy-card {
-            background: var(--bg-surface);
-            border: 1px solid var(--border-color);
-            border-radius: 20px;
-            padding: 24px;
-            box-shadow: var(--shadow-card);
-            display: flex;
-            flex-direction: column;
-            gap: 20px;
-            position: relative;
-        }
-
-        .card-title-bar {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-
-        .card-actor-info {
+        .brand-wrap {
             display: flex;
             align-items: center;
             gap: 12px;
         }
 
-        .actor-avatar {
-            width: 38px;
-            height: 38px;
+        .brand-logo {
+            width: 40px;
+            height: 40px;
             border-radius: 10px;
+            background: var(--teal);
+            color: #FFFFFF;
             display: flex;
             align-items: center;
             justify-content: center;
-            font-size: 17px;
+            font-size: 19px;
         }
 
-        .actor-avatar.signer {
-            background: var(--teal-surface);
-            color: var(--teal-deep);
-        }
-
-        .actor-avatar.hearing {
-            background: var(--amber-surface);
-            color: var(--amber-warm);
-        }
-
-        .actor-name {
-            font-size: 17px;
+        .brand-name {
+            font-size: 19px;
             font-weight: 800;
-            color: var(--text-heading);
+            color: var(--text-dark);
             letter-spacing: -0.3px;
         }
 
-        .actor-desc {
+        .brand-desc {
             font-size: 12px;
             color: var(--text-muted);
-            font-weight: 500;
         }
 
-        /* ================= HERO CAMERA STAGE (PRISTINE & LARGE) ================= */
-        .camera-hero-stage {
+        /* Segmented Mode Switcher */
+        .mode-tabs {
+            display: inline-flex;
+            background: var(--bg-subtle);
+            padding: 4px;
+            border-radius: 10px;
+            border: 1px solid var(--border);
+            gap: 4px;
+        }
+
+        .mode-tab {
+            border: none;
+            background: transparent;
+            padding: 7px 14px;
+            border-radius: 7px;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--text-muted);
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            transition: all 0.15s ease;
+        }
+
+        .mode-tab.active {
+            background: var(--bg-white);
+            color: var(--text-dark);
+            box-shadow: var(--shadow);
+        }
+
+        .mode-tab.active.game-tab {
+            color: var(--purple);
+        }
+
+        .header-right {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .clean-btn {
+            background: var(--bg-white);
+            border: 1px solid var(--border);
+            color: var(--text-body);
+            padding: 7px 13px;
+            border-radius: 8px;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.15s ease;
+        }
+
+        .clean-btn:hover {
+            border-color: var(--border-strong);
+            background: var(--bg-subtle);
+        }
+
+        .fps-pill {
+            background: var(--green-soft);
+            border: 1px solid var(--green-border);
+            color: var(--green);
+            padding: 6px 12px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .live-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #16A34A;
+        }
+
+        /* ================= MAIN TWO-COLUMN LAYOUT ================= */
+        main {
+            max-width: 1460px;
+            width: 100%;
+            margin: 0 auto;
+            padding: 22px 28px;
+            display: grid;
+            grid-template-columns: 1.12fr 0.88fr;
+            gap: 24px;
+            flex: 1;
+        }
+
+        @media (max-width: 1100px) {
+            main { grid-template-columns: 1fr; }
+        }
+
+        .white-card {
+            background: var(--bg-white);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 22px;
+            box-shadow: var(--shadow);
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+
+        .section-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .section-head-left {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .icon-circle {
+            width: 34px;
+            height: 34px;
+            border-radius: 9px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 15px;
+        }
+
+        .icon-teal { background: var(--teal-soft); color: var(--teal); border: 1px solid var(--teal-border); }
+        .icon-blue { background: var(--blue-soft); color: var(--blue); border: 1px solid var(--blue-border); }
+
+        .section-title {
+            font-size: 15px;
+            font-weight: 700;
+            color: var(--text-dark);
+        }
+
+        .section-sub {
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+
+        /* ================= CAMERA VIEWPORT ================= */
+        .camera-box {
             position: relative;
             width: 100%;
-            background: #000000;
-            border-radius: 16px;
-            overflow: hidden;
             aspect-ratio: 16 / 9;
-            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.15);
-            border: 1px solid var(--border-color);
+            background: #111827;
+            border-radius: 12px;
+            overflow: hidden;
+            border: 1px solid var(--border);
         }
 
-        .camera-hero-stage img {
+        .camera-box img {
             width: 100%;
             height: 100%;
             object-fit: cover;
             display: block;
         }
 
-        /* Floating Overlays on Camera */
-        .camera-floating-hud {
+        .cam-badge-top {
             position: absolute;
-            top: 16px;
-            left: 16px;
-            right: 16px;
+            top: 12px;
+            left: 12px;
+            right: 12px;
             display: flex;
-            align-items: center;
             justify-content: space-between;
+            align-items: center;
             pointer-events: none;
         }
 
-        .active-sign-badge {
-            background: rgba(15, 23, 42, 0.88);
-            backdrop-filter: blur(12px);
-            color: #FFFFFF;
-            padding: 8px 18px;
-            border-radius: 10px;
-            font-size: 15px;
-            font-weight: 800;
-            letter-spacing: 0.3px;
-            border: 1px solid rgba(255, 255, 255, 0.15);
+        .cam-sign-pill {
+            background: rgba(255, 255, 255, 0.94);
+            color: var(--text-dark);
+            padding: 6px 14px;
+            border-radius: 8px;
+            font-size: 13px;
+            font-weight: 700;
+            box-shadow: var(--shadow-md);
             display: inline-flex;
             align-items: center;
-            gap: 10px;
-            box-shadow: var(--shadow-float);
-        }
-
-        .active-sign-badge strong {
-            color: #38BDF8;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 18px;
-        }
-
-        .camera-hud-chips {
-            display: flex;
             gap: 8px;
         }
 
-        .cam-chip {
-            background: rgba(15, 23, 42, 0.85);
-            backdrop-filter: blur(10px);
-            color: #E2E8F0;
-            padding: 6px 12px;
-            border-radius: 8px;
+        .cam-sign-pill span {
+            color: var(--teal);
+            font-weight: 800;
+            font-size: 15px;
+        }
+
+        .cam-conf-pill {
+            background: rgba(17, 24, 39, 0.78);
+            color: #FFFFFF;
+            padding: 5px 11px;
+            border-radius: 7px;
             font-size: 12px;
             font-weight: 600;
-            border: 1px solid rgba(255, 255, 255, 0.1);
         }
 
-        /* Large Gesture Hold Confirmation Bar */
-        .hold-confirmation-bar {
-            background: var(--bg-surface-subtle);
-            border: 1px solid var(--border-color);
-            border-radius: 14px;
-            padding: 14px 18px;
+        /* Clean Progress Meter */
+        .hold-row {
             display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .hold-bar-header {
-            display: flex;
-            justify-content: space-between;
             align-items: center;
+            gap: 12px;
+            background: var(--bg-subtle);
+            padding: 10px 14px;
+            border-radius: 10px;
+            border: 1px solid var(--border);
+        }
+
+        .hold-label {
             font-size: 12px;
-            font-weight: 700;
-            color: var(--text-muted);
-            text-transform: uppercase;
-            letter-spacing: 0.6px;
+            font-weight: 600;
+            color: var(--text-body);
+            white-space: nowrap;
         }
 
         .hold-track {
-            width: 100%;
-            height: 10px;
-            background: var(--border-color);
+            flex: 1;
+            height: 8px;
+            background: #E5E7EB;
             border-radius: 999px;
             overflow: hidden;
-            position: relative;
         }
 
         .hold-fill {
             height: 100%;
             width: 0%;
-            background: linear-gradient(90deg, #10B981, #059669);
+            background: var(--teal);
             border-radius: 999px;
-            transition: width 0.1s linear;
+            transition: width 0.08s linear;
         }
 
-        /* ================= COMMITTED GLOSS STREAM ================= */
-        .gloss-stream-box {
-            background: var(--bg-surface-subtle);
-            border: 1px solid var(--border-color);
-            border-radius: 14px;
-            padding: 16px 20px;
-            display: flex;
-            flex-direction: column;
-            gap: 12px;
-        }
-
-        .stream-meta-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-size: 11px;
-            font-weight: 700;
-            text-transform: uppercase;
-            color: var(--text-muted);
-            letter-spacing: 0.8px;
-        }
-
-        .tokens-stream-flex {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 10px;
-            align-items: center;
-            min-height: 44px;
-        }
-
-        .gloss-token-pill {
-            background: var(--teal-surface);
-            color: var(--teal-text);
-            border: 1px solid rgba(15, 61, 57, 0.2);
-            padding: 6px 14px;
-            border-radius: 8px;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 15px;
-            font-weight: 800;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
-            animation: tokenEnter 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-
-        @keyframes tokenEnter {
-            from { opacity: 0; transform: scale(0.9) translateY(4px); }
-            to { opacity: 1; transform: scale(1) translateY(0); }
-        }
-
-        .token-separator {
-            color: var(--text-muted);
+        .hold-pct {
             font-size: 12px;
+            font-weight: 700;
+            color: var(--teal);
+            width: 38px;
+            text-align: right;
         }
 
-        /* ================= MULTILINGUAL TRANSLATION HERO CARD ================= */
-        .translation-hero-card {
-            background: linear-gradient(135deg, var(--teal-surface) 0%, rgba(255, 255, 255, 0.6) 100%);
-            border: 1px solid rgba(15, 61, 57, 0.22);
-            border-radius: 18px;
-            padding: 22px 24px;
+        /* Gloss Sequence Bar */
+        .gloss-box {
+            background: var(--bg-white);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 12px 14px;
             display: flex;
             flex-direction: column;
-            gap: 14px;
-            box-shadow: var(--shadow-card);
-        }
-
-        .hero-banner-label {
-            font-size: 11px;
-            font-weight: 800;
-            color: var(--teal-deep);
-            text-transform: uppercase;
-            letter-spacing: 0.9px;
-            display: flex;
-            align-items: center;
             gap: 8px;
         }
 
-        .spoken-english-sentence {
-            font-size: 26px;
-            font-weight: 800;
-            color: var(--text-heading);
-            line-height: 1.3;
-            letter-spacing: -0.4px;
-        }
-
-        .spoken-regional-sentence {
-            font-size: 24px;
-            font-weight: 700;
-            color: var(--teal-deep);
-            line-height: 1.4;
-        }
-
-        .grammar-footnote {
-            font-size: 12px;
-            color: var(--text-muted);
-            font-style: italic;
-        }
-
-        /* Language Choice Row */
-        .language-pills-row {
+        .gloss-top {
             display: flex;
-            align-items: center;
             justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 12px;
-            padding-top: 6px;
+            align-items: center;
+            font-size: 11.5px;
+            font-weight: 700;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
         }
 
-        .lang-options-group {
+        .gloss-list {
             display: flex;
-            gap: 8px;
             flex-wrap: wrap;
+            align-items: center;
+            gap: 7px;
+            min-height: 34px;
         }
 
-        .lang-pill-btn {
-            background: var(--bg-surface);
-            border: 1px solid var(--border-color);
-            color: var(--text-body);
-            padding: 7px 16px;
-            border-radius: 8px;
+        .gloss-chip {
+            background: var(--teal-soft);
+            color: var(--teal);
+            border: 1px solid var(--teal-border);
+            padding: 4px 11px;
+            border-radius: 6px;
             font-size: 13px;
             font-weight: 700;
+        }
+
+        /* ================= TRANSLATION OUTPUT CARD ================= */
+        .translation-card {
+            background: var(--teal-soft);
+            border: 1px solid var(--teal-border);
+            border-radius: 14px;
+            padding: 18px 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .translation-eyebrow {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--teal);
+            text-transform: uppercase;
+            letter-spacing: 0.6px;
+        }
+
+        .english-output {
+            font-size: 24px;
+            font-weight: 800;
+            color: var(--text-dark);
+            line-height: 1.3;
+        }
+
+        .regional-output {
+            font-size: 24px;
+            font-weight: 700;
+            color: var(--teal);
+            line-height: 1.45;
+            font-family: 'Noto Sans Telugu', 'Noto Sans Devanagari', 'Noto Sans Tamil', 'Inter', sans-serif;
+        }
+
+        .lang-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 4px;
+        }
+
+        .lang-tabs {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        .lang-btn {
+            background: var(--bg-white);
+            border: 1px solid var(--border);
+            color: var(--text-body);
+            padding: 6px 13px;
+            border-radius: 7px;
+            font-size: 13px;
+            font-weight: 600;
             cursor: pointer;
         }
 
-        .lang-pill-btn:hover {
-            border-color: var(--teal-deep);
-        }
-
-        .lang-pill-btn.active {
-            background: var(--teal-deep);
+        .lang-btn.active {
+            background: var(--teal);
             color: #FFFFFF;
-            border-color: var(--teal-deep);
-            box-shadow: 0 4px 10px rgba(15, 61, 57, 0.2);
+            border-color: var(--teal);
         }
 
-        /* ================= RIGHT COLUMN: HEARING PERSON / CLINICAL DESK ================= */
-        .hearing-response-hero {
-            background: linear-gradient(135deg, var(--amber-surface) 0%, rgba(255, 255, 255, 0.7) 100%);
-            border: 1px solid rgba(217, 119, 6, 0.25);
-            border-radius: 18px;
-            padding: 22px 24px;
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-            box-shadow: var(--shadow-card);
-        }
-
-        .hearing-hero-head {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-
-        .mic-talk-button {
-            background: var(--amber-warm);
+        .speak-primary-btn {
+            background: var(--teal);
             color: #FFFFFF;
             border: none;
-            padding: 12px 22px;
-            border-radius: 12px;
-            font-size: 15px;
-            font-weight: 800;
-            display: inline-flex;
-            align-items: center;
-            gap: 10px;
-            cursor: pointer;
-            box-shadow: 0 6px 16px rgba(217, 119, 6, 0.3);
-            transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-
-        .mic-talk-button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 8px 22px rgba(217, 119, 6, 0.4);
-        }
-
-        .mic-talk-button.recording {
-            background: var(--danger);
-            animation: recordPulse 1.2s infinite;
-        }
-
-        @keyframes recordPulse {
-            0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.6); }
-            70% { box-shadow: 0 0 0 12px rgba(239, 68, 68, 0); }
-            100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
-        }
-
-        .captions-readout-bubble {
-            background: var(--bg-surface);
-            border: 1px solid rgba(217, 119, 6, 0.3);
-            border-radius: 12px;
-            padding: 16px 18px;
-            font-size: 20px;
-            font-weight: 800;
-            color: var(--amber-text);
-            line-height: 1.4;
-            min-height: 65px;
-            display: flex;
-            align-items: center;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
-        }
-
-        /* ================= CONVERSATION TIMELINE ================= */
-        .chat-thread-container {
-            background: var(--bg-surface-subtle);
-            border: 1px solid var(--border-color);
-            border-radius: 14px;
-            padding: 18px;
-            display: flex;
-            flex-direction: column;
-            gap: 12px;
-            max-height: 250px;
-            overflow-y: auto;
-        }
-
-        .chat-msg-row {
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-        }
-
-        .msg-meta-author {
-            font-size: 11px;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-
-        .msg-bubble {
-            padding: 10px 16px;
-            border-radius: 12px;
-            font-size: 14px;
-            line-height: 1.45;
-            max-width: 88%;
-        }
-
-        .chat-msg-row.signer {
-            align-items: flex-start;
-        }
-        .chat-msg-row.signer .msg-meta-author {
-            color: var(--teal-deep);
-        }
-        .chat-msg-row.signer .msg-bubble {
-            background: var(--teal-surface);
-            border: 1px solid rgba(15, 61, 57, 0.15);
-            color: var(--text-heading);
-            border-top-left-radius: 2px;
-        }
-
-        .chat-msg-row.hearing {
-            align-items: flex-end;
-        }
-        .chat-msg-row.hearing .msg-meta-author {
-            color: var(--amber-warm);
-        }
-        .chat-msg-row.hearing .msg-bubble {
-            background: var(--amber-surface);
-            border: 1px solid rgba(217, 119, 6, 0.25);
-            color: var(--amber-text);
-            border-top-right-radius: 2px;
-        }
-
-        /* ================= ACTION BUTTON MATRIX ================= */
-        .utility-actions-row {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 12px;
-        }
-
-        .action-button-pill {
-            background: var(--bg-surface);
-            border: 1px solid var(--border-color);
-            color: var(--text-heading);
-            padding: 12px 16px;
-            border-radius: 12px;
+            padding: 8px 16px;
+            border-radius: 8px;
             font-size: 13px;
             font-weight: 700;
+            cursor: pointer;
             display: inline-flex;
             align-items: center;
-            justify-content: center;
-            gap: 8px;
+            gap: 7px;
+        }
+
+        .speak-primary-btn:hover { opacity: 0.92; }
+
+        /* ================= RIGHT SIDE: HEARING PERSON REPLY ================= */
+        .reply-search-panel {
+            background: var(--blue-soft);
+            border: 1px solid var(--blue-border);
+            border-radius: 14px;
+            padding: 16px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .panel-label {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--blue);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .search-input-wrap {
+            position: relative;
+            display: flex;
+            align-items: center;
+        }
+
+        .search-input-wrap i {
+            position: absolute;
+            left: 13px;
+            color: var(--text-muted);
+            font-size: 14px;
+        }
+
+        .reply-search-input {
+            width: 100%;
+            padding: 11px 38px 11px 38px;
+            border-radius: 10px;
+            border: 1px solid var(--blue-border);
+            background: var(--bg-white);
+            font-size: 14px;
+            font-family: inherit;
+            color: var(--text-dark);
+            outline: none;
+        }
+
+        .reply-search-input:focus {
+            border-color: var(--blue);
+            box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+        }
+
+        .clear-search-x {
+            position: absolute;
+            right: 10px;
+            border: none;
+            background: transparent;
+            color: var(--text-muted);
             cursor: pointer;
-            text-decoration: none;
-            transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-
-        .action-button-pill:hover {
-            border-color: var(--teal-deep);
-            background: var(--bg-surface-subtle);
-            transform: translateY(-1px);
-        }
-
-        .action-button-pill.primary-teal {
-            background: var(--teal-deep);
-            color: #FFFFFF;
-            border-color: var(--teal-deep);
-            box-shadow: 0 4px 12px rgba(15, 61, 57, 0.25);
-        }
-
-        .action-button-pill.primary-teal:hover {
-            opacity: 0.95;
-            box-shadow: 0 6px 18px rgba(15, 61, 57, 0.35);
-        }
-
-        /* ================= ISL TUTOR CHALLENGE CARD ================= */
-        .tutor-hub-card {
-            background: linear-gradient(135deg, #EDE9FE 0%, #F5F3FF 100%);
-            border: 1px solid #DDD6FE;
-            border-radius: 16px;
-            padding: 18px 22px;
+            padding: 4px 6px;
             display: none;
+        }
+
+        .quick-reply-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .quick-chip {
+            background: var(--bg-white);
+            border: 1px solid var(--blue-border);
+            color: var(--blue);
+            padding: 5px 11px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+
+        .quick-chip:hover, .quick-chip.selected {
+            background: var(--blue);
+            color: #FFFFFF;
+            border-color: var(--blue);
+        }
+
+        /* Guided Sign Reply Viewer Box */
+        .guided-reply-card {
+            background: var(--bg-white);
+            border: 2px solid var(--blue);
+            border-radius: 12px;
+            padding: 14px 16px;
+            display: none;
+            flex-direction: column;
+            gap: 10px;
+            box-shadow: var(--shadow-md);
+        }
+
+        .guided-reply-card.active {
+            display: flex;
+        }
+
+        .guided-reply-card.verified {
+            border-color: #16A34A;
+            background: var(--green-soft);
+        }
+
+        .guide-top-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+        }
+
+        .guide-visual-wrap {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+        }
+
+        .guide-svg-box {
+            width: 78px;
+            height: 78px;
+            flex-shrink: 0;
+            border-radius: 12px;
+            background: var(--blue-soft);
+            border: 1px solid var(--blue-border);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .guide-sign-heading {
+            font-size: 18px;
+            font-weight: 800;
+            color: var(--text-dark);
+        }
+
+        .guide-hand-pill {
+            display: inline-block;
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 5px;
+            background: var(--bg-subtle);
+            color: var(--text-body);
+            margin: 3px 0 5px 0;
+        }
+
+        .guide-steps {
+            font-size: 13.5px;
+            color: var(--text-body);
+            line-height: 1.45;
+        }
+
+        .guide-footer-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding-top: 8px;
+            border-top: 1px solid var(--border);
+            flex-wrap: wrap;
+        }
+
+        .guide-status-text {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--blue);
+        }
+
+        .guided-reply-card.verified .guide-status-text {
+            color: var(--green);
+        }
+
+        /* Voice Reply Card */
+        .voice-reply-card {
+            background: var(--bg-subtle);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 15px 18px;
+            display: flex;
             flex-direction: column;
             gap: 10px;
         }
 
-        .tutor-hub-card.active {
+        .voice-top {
             display: flex;
-        }
-
-        .tutor-card-meta {
-            display: flex;
-            justify-content: space-between;
             align-items: center;
-            font-size: 11px;
-            font-weight: 800;
-            text-transform: uppercase;
-            color: #7C3AED;
-            letter-spacing: 0.7px;
+            justify-content: space-between;
+            gap: 10px;
         }
 
-        .tutor-target-name {
-            font-size: 24px;
-            font-weight: 800;
-            color: #5B21B6;
-        }
-
-        .tutor-instruction-body {
-            font-size: 14px;
+        .mic-btn {
+            background: var(--text-dark);
+            color: #FFFFFF;
+            border: none;
+            padding: 8px 15px;
+            border-radius: 8px;
+            font-size: 13px;
             font-weight: 600;
-            color: #4C1D95;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
         }
 
-        /* ================= FOOTER ================= */
-        footer {
-            background: var(--bg-surface);
-            border-top: 1px solid var(--border-color);
-            padding: 16px 36px;
+        .mic-btn.recording {
+            background: var(--red);
+            animation: micPulse 1.1s infinite;
+        }
+
+        @keyframes micPulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.72; }
+        }
+
+        .caption-display {
+            background: var(--bg-white);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 12px 14px;
+            font-size: 16px;
+            font-weight: 600;
+            color: var(--text-dark);
+            min-height: 48px;
             display: flex;
             align-items: center;
-            justify-content: space-between;
-            font-size: 12px;
-            color: var(--text-muted);
         }
 
-        .footer-tech-specs {
+        /* Learn / Game Mode Card */
+        .game-mode-card {
+            background: var(--purple-soft);
+            border: 1px solid var(--purple-border);
+            border-radius: 14px;
+            padding: 16px 18px;
+            display: none;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .game-mode-card.active {
             display: flex;
-            align-items: center;
-            gap: 16px;
-            font-family: 'JetBrains Mono', monospace;
         }
 
-        /* ================= MODAL ================= */
-        .modal-veil {
+        .game-word {
+            font-size: 22px;
+            font-weight: 800;
+            color: var(--purple);
+        }
+
+        /* Conversation Log */
+        .chat-box {
+            background: var(--bg-subtle);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 12px 14px;
+            max-height: 170px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            flex: 1;
+        }
+
+        .chat-item {
+            background: var(--bg-white);
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            padding: 8px 12px;
+            font-size: 13px;
+            line-height: 1.4;
+        }
+
+        .chat-item strong {
+            font-size: 11px;
+            display: block;
+            margin-bottom: 2px;
+            text-transform: uppercase;
+        }
+
+        .chat-item.deaf strong { color: var(--teal); }
+        .chat-item.staff strong { color: var(--blue); }
+
+        .bottom-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+
+        /* Modal Dictionary */
+        .modal-bg {
             position: fixed;
             inset: 0;
-            background: rgba(15, 23, 42, 0.6);
-            backdrop-filter: blur(4px);
-            z-index: 100;
+            background: rgba(17, 24, 39, 0.45);
+            backdrop-filter: blur(3px);
+            z-index: 80;
             display: none;
             align-items: center;
             justify-content: center;
-            padding: 24px;
+            padding: 20px;
         }
 
-        .modal-pane {
-            background: var(--bg-surface);
-            border: 1px solid var(--border-color);
-            border-radius: 20px;
-            max-width: 860px;
+        .modal-card {
+            background: var(--bg-white);
+            border-radius: 16px;
+            max-width: 820px;
             width: 100%;
-            max-height: 85vh;
+            max-height: 84vh;
             display: flex;
             flex-direction: column;
-            box-shadow: var(--shadow-float);
+            box-shadow: var(--shadow-md);
+            border: 1px solid var(--border);
         }
 
-        .modal-header-row {
-            padding: 20px 26px;
-            border-bottom: 1px solid var(--border-color);
+        .modal-head {
+            padding: 16px 22px;
+            border-bottom: 1px solid var(--border);
             display: flex;
             align-items: center;
             justify-content: space-between;
         }
 
-        .modal-scroll-area {
-            padding: 24px 26px;
+        .modal-grid {
+            padding: 18px 22px;
             overflow-y: auto;
             display: grid;
             grid-template-columns: repeat(2, 1fr);
-            gap: 14px;
+            gap: 10px;
         }
 
-        .dict-sign-box {
-            background: var(--bg-surface-subtle);
-            border: 1px solid var(--border-color);
-            border-radius: 12px;
-            padding: 14px 16px;
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
+        .dict-item {
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 11px 14px;
+            cursor: pointer;
+            background: var(--bg-white);
         }
 
-        .dict-tag {
-            font-size: 10px;
-            font-weight: 700;
-            text-transform: uppercase;
-            color: var(--teal-deep);
-        }
-
-        .dict-word {
-            font-size: 16px;
-            font-weight: 800;
-            color: var(--text-heading);
-        }
-
-        .dict-how {
-            font-size: 13px;
-            color: var(--text-body);
+        .dict-item:hover {
+            border-color: var(--blue);
+            background: var(--blue-soft);
         }
     </style>
 </head>
 <body>
 
-    <!-- Header Navigation -->
     <header>
-        <div class="brand-cluster">
-            <div class="brand-icon">
-                <i class="fa-solid fa-hands-asl-interpreting"></i>
-            </div>
+        <div class="brand-wrap">
+            <div class="brand-logo"><i class="fa-solid fa-hands-asl-interpreting"></i></div>
             <div>
-                <h1 class="brand-title">
-                    SignBridge
-                    <span class="brand-tag">Assistive Terminal · v3.5</span>
-                </h1>
-                <p class="brand-sub">Bridging Deaf Signers and Hearing Non-Signers using Standard Laptop Webcam · Amrita RAI</p>
+                <div class="brand-name">SignBridge</div>
+                <div class="brand-desc">Two-Way Sign Language Communicator · Hospitals & Public Desks</div>
             </div>
         </div>
 
-        <div class="header-actions">
-            <button class="nav-pill-btn" onclick="toggleTheme()" id="themeToggleBtn" title="Toggle Clinical / Dark Theme">
-                <i class="fa-solid fa-circle-half-stroke"></i> <span id="themeToggleText">Clinical Light</span>
+        <div class="mode-tabs">
+            <button class="mode-tab active" id="tabTranslate" onclick="switchMode('TRANSLATE')">
+                <i class="fa-solid fa-comments"></i> Translator Mode (Two-Way)
             </button>
-
-            <button class="nav-pill-btn" onclick="toggleAppMode()" id="appModeBtn" title="Switch between Translator & Tutor Hub">
-                <i class="fa-solid fa-graduation-cap"></i> <span id="appModeText">Translate Mode</span>
+            <button class="mode-tab game-tab" id="tabGame" onclick="switchMode('TUTOR')">
+                <i class="fa-solid fa-gamepad"></i> Learn ISL Game (+10 pts)
             </button>
+        </div>
 
-            <button class="nav-pill-btn" onclick="toggleSkeletonOverlay()" id="skelToggleBtn">
-                <i class="fa-solid fa-bone"></i> <span id="skelToggleText">Skeleton: ON</span>
+        <div class="header-right">
+            <button class="clean-btn" onclick="toggleSkeleton()" id="skelBtn">
+                <i class="fa-solid fa-bone"></i> <span id="skelText">Skeleton: ON</span>
             </button>
-
-            <button class="nav-pill-btn" onclick="toggleClassifierModel()" id="modelToggleBtn">
-                <i class="fa-solid fa-microchip"></i> <span id="modelToggleText">Random Forest</span>
+            <button class="clean-btn" onclick="toggleModel()" id="modelBtn">
+                <i class="fa-solid fa-microchip"></i> <span id="modelText">Random Forest</span>
             </button>
-
-            <div class="live-status-pill">
+            <div class="fps-pill">
                 <span class="live-dot"></span>
-                <span id="fpsBadgeText">30 FPS</span>
+                <span id="fpsText">20 FPS</span>
             </div>
         </div>
     </header>
 
-    <!-- Problem Statement Banner (Grounded in Exact Mission) -->
-    <div class="mission-strip">
-        <div>
-            <i class="fa-solid fa-universal-access" style="margin-right: 8px;"></i>
-            <strong>Core Problem Statement:</strong> Deaf and hard-of-hearing individuals often cannot communicate easily with hearing staff, and interpreters are scarce. SignBridge replaces scarce interpreters using a standard laptop webcam without gloves or special sensors.
-        </div>
-        <div>
-            <span style="font-size: 11px; font-weight: 800; opacity: 0.85;">23RAI303 · FINAL END-SEM CAPSTONE</span>
-        </div>
-    </div>
-
-    <!-- Main Dual-Actor Flowy Workspace -->
     <main>
-        
-        <!-- ================= LEFT COLUMN: DEAF SIGNER PORTAL ================= -->
-        <div class="flowy-card">
-            
-            <div class="card-title-bar">
-                <div class="card-actor-info">
-                    <div class="actor-avatar signer">
-                        <i class="fa-solid fa-hand"></i>
-                    </div>
+        <!-- ================= LEFT COLUMN: DEAF SIGNER -> TEXT & VOICE ================= -->
+        <div class="white-card">
+            <div class="section-head">
+                <div class="section-head-left">
+                    <div class="icon-circle icon-teal"><i class="fa-solid fa-hand"></i></div>
                     <div>
-                        <div class="actor-name">Deaf Signer Portal</div>
-                        <div class="actor-desc">Direction 1: Indian Sign Language to Spoken Voice & Text</div>
+                        <div class="section-title">Deaf Signer Camera</div>
+                        <div class="section-sub">Recognizes ISL gestures and speaks the translated sentence aloud</div>
                     </div>
                 </div>
+                <span class="clean-btn" style="cursor:default; background: var(--bg-subtle);" id="handsTag">Detecting hands...</span>
+            </div>
 
-                <div style="display: flex; gap: 8px;">
-                    <span class="brand-tag" id="handPresenceTag">Hands: Detecting...</span>
+            <div class="camera-box">
+                <img src="/video_feed" alt="Live Camera Feed">
+                <div class="cam-badge-top">
+                    <div class="cam-sign-pill">
+                        Active Sign: <span id="activeSignText">IDLE</span>
+                    </div>
+                    <div class="cam-conf-pill" id="confText">0% confidence</div>
                 </div>
             </div>
 
-            <!-- Pristine Camera Viewport (Zero pixelated OpenCV text) -->
-            <div class="camera-hero-stage">
-                <img src="/video_feed" alt="Clean Camera Viewport">
-
-                <!-- Floating Overlays on Video -->
-                <div class="camera-floating-hud">
-                    <div class="active-sign-badge">
-                        ACTIVE SIGN: <strong id="heroActiveSign">IDLE</strong>
-                    </div>
-
-                    <div class="camera-hud-chips">
-                        <div class="cam-chip" id="confTag">Conf: 0%</div>
-                        <div class="cam-chip" id="cooldownNotice" style="display: none; background: #D97706; color: #FFF;">
-                            Cooldown Refractory
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Full-Width Gesture Hold Confirmation Gauge -->
-            <div class="hold-confirmation-bar">
-                <div class="hold-bar-header">
-                    <span><i class="fa-solid fa-stopwatch"></i> Hold Gesture to Commit (~0.35s steady hold)</span>
-                    <span id="holdPctNum" style="font-family: 'JetBrains Mono'; color: var(--teal-deep); font-weight: 800;">0%</span>
-                </div>
+            <div class="hold-row">
+                <span class="hold-label">Hold sign steady (0.35s)</span>
                 <div class="hold-track">
-                    <div class="hold-fill" id="holdFillBar"></div>
+                    <div class="hold-fill" id="holdBar"></div>
                 </div>
+                <span class="hold-pct" id="holdPct">0%</span>
             </div>
 
-            <!-- Committed Gesture Stream (Gloss Chips) -->
-            <div class="gloss-stream-box">
-                <div class="stream-meta-header">
-                    <span><i class="fa-solid fa-layer-group"></i> Committed Sign Sequence</span>
-                    <div style="display: flex; gap: 8px;">
-                        <button class="nav-pill-btn" style="padding: 4px 10px; font-size: 11px;" onclick="undoLastSign()">
-                            <i class="fa-solid fa-rotate-left"></i> Undo Last
+            <div class="gloss-box">
+                <div class="gloss-top">
+                    <span>Detected Sign Words</span>
+                    <div style="display:flex; gap:6px;">
+                        <button class="clean-btn" style="padding:3px 9px; font-size:11.5px;" onclick="undoSign()">
+                            <i class="fa-solid fa-rotate-left"></i> Undo
                         </button>
-                        <button class="nav-pill-btn" style="padding: 4px 10px; font-size: 11px;" onclick="clearSentenceBuffer()">
-                            <i class="fa-solid fa-trash"></i> Clear All
+                        <button class="clean-btn" style="padding:3px 9px; font-size:11.5px;" onclick="clearSigns()">
+                            <i class="fa-solid fa-trash"></i> Clear
                         </button>
                     </div>
                 </div>
-
-                <div class="tokens-stream-flex" id="tokensContainer">
-                    <span style="color: var(--text-muted); font-size: 13px;">Buffer empty. Form gestures steadily in front of the camera...</span>
+                <div class="gloss-list" id="glossList">
+                    <span style="color:var(--text-muted); font-size:13px;">Ready — sign in front of the camera to build a sentence.</span>
                 </div>
             </div>
 
-            <!-- Synthesized Multilingual Translation Hero -->
-            <div class="translation-hero-card">
-                <div class="hero-banner-label">
-                    <i class="fa-solid fa-volume-high"></i> Synthesized Translation (Spoken Aloud to Hearing Person)
-                </div>
+            <div class="translation-card">
+                <div class="translation-eyebrow">Translated Sentence (Deaf Person → Hearing Person)</div>
+                <div class="english-output" id="englishSentence">"Ready. Begin signing..."</div>
+                <div class="regional-output" id="regionalSentence" style="display:none;"></div>
 
-                <div class="spoken-english-sentence" id="spokenEnglishText">
-                    "Ready. Begin signing..."
-                </div>
-
-                <div class="spoken-regional-sentence" id="spokenRegionalText" style="display: none;"></div>
-
-                <div class="grammar-footnote" id="grammarRuleFootnote">
-                    Rule: Awaiting gesture input sequence
-                </div>
-
-                <!-- Language Selector & Voice Action -->
-                <div class="language-pills-row">
-                    <div class="lang-options-group">
-                        <button class="lang-pill-btn active" onclick="chooseLanguage('ENGLISH')" id="btn_ENGLISH">English</button>
-                        <button class="lang-pill-btn" onclick="chooseLanguage('HINDI')" id="btn_HINDI">हिंदी (Hindi)</button>
-                        <button class="lang-pill-btn" onclick="chooseLanguage('TELUGU')" id="btn_TELUGU">తెలుగు (Telugu)</button>
-                        <button class="lang-pill-btn" onclick="chooseLanguage('TAMIL')" id="btn_TAMIL">தமிழ் (Tamil)</button>
+                <div class="lang-bar">
+                    <div class="lang-tabs">
+                        <button class="lang-btn active" onclick="setLanguage('ENGLISH')" id="lang_ENGLISH">English</button>
+                        <button class="lang-btn" onclick="setLanguage('HINDI')" id="lang_HINDI">हिन्दी</button>
+                        <button class="lang-btn" onclick="setLanguage('TELUGU')" id="lang_TELUGU">తెలుగు</button>
+                        <button class="lang-btn" onclick="setLanguage('TAMIL')" id="lang_TAMIL">தமிழ்</button>
                     </div>
-
-                    <button class="action-button-pill primary-teal" onclick="triggerSpeechVoice()">
-                        <i class="fa-solid fa-volume-high"></i> Speak Voice
+                    <button class="speak-primary-btn" onclick="speakNow()">
+                        <i class="fa-solid fa-volume-high"></i> Speak Aloud
                     </button>
                 </div>
             </div>
-
         </div>
 
-        <!-- ================= RIGHT COLUMN: HEARING PERSON / CLINICAL DESK ================= -->
-        <div class="flowy-card">
-            
-            <div class="card-title-bar">
-                <div class="card-actor-info">
-                    <div class="actor-avatar hearing">
-                        <i class="fa-solid fa-user-doctor"></i>
-                    </div>
+        <!-- ================= RIGHT COLUMN: HEARING PERSON REPLY & CONVERSATION ================= -->
+        <div class="white-card">
+            <div class="section-head">
+                <div class="section-head-left">
+                    <div class="icon-circle icon-blue"><i class="fa-solid fa-user-doctor"></i></div>
                     <div>
-                        <div class="actor-name">Hearing Interlocutor Portal</div>
-                        <div class="actor-desc">Direction 2: Doctor / Staff Voice to Live Visual Captions</div>
+                        <div class="section-title">Hearing Person Reply</div>
+                        <div class="section-sub">Reply back using Search-to-Sign Guide or Voice Captions</div>
                     </div>
                 </div>
-
-                <span class="brand-tag" style="background: var(--amber-surface); color: var(--amber-text);">
-                    Closed-Loop
-                </span>
             </div>
 
-            <!-- Hearing Person Acoustic Response Card -->
-            <div class="hearing-response-hero">
-                <div class="hearing-hero-head">
-                    <span style="font-size: 12px; font-weight: 800; color: var(--amber-text); text-transform: uppercase; letter-spacing: 0.6px;">
-                        <i class="fa-solid fa-microphone-lines"></i> Hearing Person's Spoken Reply
+            <!-- Learn ISL Game Card (Visible ONLY in Learn ISL Game Mode) -->
+            <div class="game-mode-card" id="gameCard">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span style="font-size:11px; font-weight:800; text-transform:uppercase; color:var(--purple);">
+                        <i class="fa-solid fa-trophy"></i> Learn ISL Fun Challenge
                     </span>
+                    <span style="font-size:13px; font-weight:800; color:var(--green);" id="gameScore">Score: 0 pts</span>
+                </div>
+                <div class="game-word" id="gameTarget">SIGN: "HELP"</div>
+                <div style="font-size:13.5px; color:var(--text-body);" id="gameInstr">Rest your RIGHT fist on top of flat LEFT palm.</div>
+            </div>
 
-                    <button class="mic-talk-button" id="hearingMicBtn" onclick="triggerHearingMic()">
-                        <i class="fa-solid fa-microphone"></i>
-                        <span id="hearingMicBtnText">Press to Speak</span>
+            <!-- NEW: Search & Show Back in Sign Language (Translator Mode Bidirectional Reply) -->
+            <div class="reply-search-panel" id="replySearchPanel">
+                <div class="panel-label">
+                    <span><i class="fa-solid fa-magnifying-glass"></i> Reply in Sign Language (Type a word to see how to sign it)</span>
+                </div>
+
+                <div class="search-input-wrap">
+                    <i class="fa-solid fa-search"></i>
+                    <input type="text" class="reply-search-input" id="replySearchInput"
+                           placeholder="Type e.g. okay, wait, water, doctor, medicine, hospital..."
+                           oninput="handleReplySearch(this.value)">
+                    <button class="clear-search-x" id="clearSearchBtn" onclick="clearReplyGuide()">
+                        <i class="fa-solid fa-xmark"></i>
                     </button>
                 </div>
 
-                <!-- Live Subtitles Display for Deaf Signer -->
-                <div>
-                    <div style="font-size: 11px; font-weight: 700; color: var(--amber-text); margin-bottom: 6px;">
-                        LIVE SUBTITLES FOR DEAF USER:
+                <div class="quick-reply-chips" id="quickReplyChips">
+                    <!-- Populated via JS -->
+                </div>
+
+                <!-- Selected Sign Visual Instruction Card -->
+                <div class="guided-reply-card" id="guidedReplyCard">
+                    <div class="guide-top-row">
+                        <div class="guide-visual-wrap">
+                            <div class="guide-svg-box" id="guideSvgBox"></div>
+                            <div>
+                                <div class="guide-sign-heading" id="guideSignTitle">OKAY (GOOD)</div>
+                                <span class="guide-hand-pill" id="guideHandBadge">1-Hand Sign</span>
+                                <div class="guide-steps" id="guideStepsText">Point your thumb straight up at chest level.</div>
+                            </div>
+                        </div>
                     </div>
-                    <div class="captions-readout-bubble" id="hearingCaptionsBubble">
-                        "Hearing person: Click 'Press to Speak' and talk into laptop mic..."
-                    </div>
-                </div>
-            </div>
 
-            <!-- ISL Tutor Challenge Module (Mode [T]) -->
-            <div class="tutor-hub-card" id="tutorHubCard">
-                <div class="tutor-card-meta">
-                    <span><i class="fa-solid fa-award"></i> Hospital Staff ISL Training Challenge</span>
-                    <span id="tutorScoreNum" style="font-size: 13px; font-weight: 800; color: #059669;">Score: 0 pts</span>
-                </div>
-                <div class="tutor-target-name" id="tutorTargetSign">SIGN: "HELP"</div>
-                <div class="tutor-instruction-body" id="tutorInstructionStep">Rest your RIGHT fist on top of flat LEFT palm.</div>
-            </div>
-
-            <!-- Clinical Consultation Dialogue Timeline -->
-            <div class="gloss-stream-box" style="flex: 1;">
-                <div class="stream-meta-header">
-                    <span><i class="fa-solid fa-comments"></i> Clinical Dialogue Timeline</span>
-                    <span style="font-size: 11px; color: var(--text-muted);">Timestamped Log</span>
-                </div>
-
-                <div class="chat-thread-container" id="chatThreadBox">
-                    <div class="chat-msg-row signer">
-                        <span class="msg-meta-author">[SYSTEM] Session Initialized</span>
-                        <div class="msg-bubble">
-                            SignBridge terminal ready. Begin gesturing or press microphone to respond.
+                    <div class="guide-footer-row">
+                        <span class="guide-status-text" id="guideVerifyStatus">
+                            <i class="fa-solid fa-camera"></i> Optional: Try signing in camera to verify
+                        </span>
+                        <div style="display:flex; gap:6px;">
+                            <button class="clean-btn" style="padding:5px 10px; font-size:12px;" onclick="markReplyShown()">
+                                <i class="fa-solid fa-check"></i> Log Reply
+                            </button>
+                            <button class="clean-btn" style="padding:5px 10px; font-size:12px;" onclick="clearReplyGuide()">
+                                Done
+                            </button>
                         </div>
                     </div>
                 </div>
             </div>
 
-            <!-- Utility Action Bar -->
-            <div class="utility-actions-row">
-                <button class="action-button-pill primary-teal" onclick="triggerSpeechVoice()">
-                    <i class="fa-solid fa-play"></i> Voice Aloud
-                </button>
-                <button class="action-button-pill" onclick="downloadVisitTranscript()">
-                    <i class="fa-solid fa-file-arrow-down"></i> Save Visit Log
-                </button>
-                <button class="action-button-pill" onclick="openDictionaryModal()">
-                    <i class="fa-solid fa-book-medical"></i> 32-Sign Library
-                </button>
+            <!-- Option 2: Voice Reply (Microphone -> Subtitles for Deaf Person) -->
+            <div class="voice-reply-card">
+                <div class="voice-top">
+                    <span style="font-size:12.5px; font-weight:700; color:var(--text-body);">
+                        <i class="fa-solid fa-microphone"></i> Or Reply with Voice (Live Captions for Deaf User)
+                    </span>
+                    <button class="mic-btn" id="micBtn" onclick="startVoiceReply()">
+                        <i class="fa-solid fa-microphone"></i> <span id="micBtnText">Press to Speak</span>
+                    </button>
+                </div>
+                <div class="caption-display" id="hearingCaption">
+                    "Press 'Press to Speak' and talk clearly to display captions..."
+                </div>
             </div>
 
-        </div>
+            <!-- Conversation History -->
+            <div style="display:flex; flex-direction:column; gap:8px; flex:1;">
+                <div class="gloss-top">
+                    <span>Two-Way Conversation Log</span>
+                    <span style="font-size:11px; color:var(--text-muted);">Live Transcript</span>
+                </div>
+                <div class="chat-box" id="chatHistory">
+                    <div class="chat-item deaf">
+                        <strong>System Ready</strong>
+                        Deaf person can sign on the left. Hearing person can search any reply sign or speak on the right.
+                    </div>
+                </div>
+            </div>
 
+            <div class="bottom-actions">
+                <button class="clean-btn" style="justify-content:center; padding:10px;" onclick="downloadLog()">
+                    <i class="fa-solid fa-download"></i> Save Conversation Log
+                </button>
+                <button class="clean-btn" style="justify-content:center; padding:10px;" onclick="openDictionary()">
+                    <i class="fa-solid fa-book-open"></i> Browse All 31 Signs
+                </button>
+            </div>
+        </div>
     </main>
 
-    <!-- Modal: 32-Class ISL Visual Dictionary -->
-    <div class="modal-veil" id="dictModal" onclick="closeModalOnBackdrop(event)">
-        <div class="modal-pane">
-            <div class="modal-header-row">
-                <h3 style="font-size: 19px; font-weight: 800; color: var(--text-heading); display: flex; align-items: center; gap: 10px;">
-                    <i class="fa-solid fa-book-bookmark" style="color: var(--teal-deep);"></i>
-                    32-Class ISL Clinical & Daily Life Dictionary
-                </h3>
-                <button class="nav-pill-btn" style="padding: 4px 10px;" onclick="closeDictionaryModal()">
-                    <i class="fa-solid fa-xmark"></i>
-                </button>
+    <!-- All Signs Modal -->
+    <div class="modal-bg" id="dictModal" onclick="if(event.target.id==='dictModal') closeDictionary()">
+        <div class="modal-card">
+            <div class="modal-head">
+                <h3 style="font-size:17px; font-weight:800;">All 31 ISL Signs — Click Any Sign to Show Guide</h3>
+                <button class="clean-btn" onclick="closeDictionary()"><i class="fa-solid fa-xmark"></i> Close</button>
             </div>
-            <div class="modal-scroll-area" id="dictGridContainer">
-                <!-- Dynamically Populated -->
-            </div>
+            <div class="modal-grid" id="dictGrid"></div>
         </div>
     </div>
 
-    <!-- Technical Rigor Footer -->
-    <footer>
-        <div>
-            <strong>SignBridge v3.5</strong> · Department of Robotics & AI · Amrita Vishwa Vidyapeetham
-        </div>
-        <div class="footer-tech-specs">
-            <span><i class="fa-solid fa-bolt" style="color: var(--amber-warm);"></i> Latency: 2.8 ms (CPU)</span>
-            <span><i class="fa-solid fa-cube"></i> 89-D Scale-Invariant Manifold</span>
-            <span><i class="fa-solid fa-shield-halved" style="color: var(--green-active);"></i> Hysteresis State Machine</span>
-        </div>
-    </footer>
-
-    <!-- Client-Side JavaScript -->
     <script>
-        // Web Audio Harmonic Chimes
-        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        function playChime(freq = 520, type = 'sine') {
-            try {
-                const osc = audioCtx.createOscillator();
-                const gain = audioCtx.createGain();
-                osc.type = type;
-                osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
-                gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
-                gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.25);
-                osc.connect(gain);
-                gain.connect(audioCtx.destination);
-                osc.start();
-                osc.stop(audioCtx.currentTime + 0.25);
-            } catch(e) {}
+        // Full 31-Sign Guide with Synonyms/Aliases so normal users can search naturally (e.g. "okay", "wait", "tablet", "fine")
+        const SIGN_LIBRARY = [
+            { sign: "GOOD", title: "OKAY / GOOD", hands: "1-Hand", pose: "thumb_up", aliases: ["okay", "ok", "fine", "alright", "yes", "good", "well", "great"], desc: "Make a gentle fist with your right hand and point your THUMB straight UP at chest level." },
+            { sign: "STOP", title: "WAIT / STOP", hands: "1-Hand", pose: "open_palm_up", aliases: ["wait", "stop", "hold on", "halt", "pause", "stay"], desc: "Hold your right palm open, flat, and upright facing outward toward the Deaf person." },
+            { sign: "THANK YOU", title: "THANK YOU", hands: "1-Hand", pose: "chin_forward", aliases: ["thank", "thanks", "thank you", "grateful"], desc: "Touch your fingertips lightly to your chin and move your flat hand forward smoothly." },
+            { sign: "PLEASE", title: "PLEASE", hands: "1-Hand", pose: "chest_palm", aliases: ["please", "kindly", "sorry", "excuse"], desc: "Place your open flat right palm in the center of your chest in a calm circular motion." },
+            { sign: "WATER", title: "WATER", hands: "1-Hand", pose: "three_fingers", aliases: ["water", "drink", "thirsty", "paani"], desc: "Raise 3 middle fingers (index, middle, ring) like a 'W' near your chin/mouth." },
+            { sign: "DOCTOR", title: "DOCTOR", hands: "2-Hand", pose: "wrist_pulse", aliases: ["doctor", "physician", "nurse", "checkup"], desc: "Hold your left palm up and tap two fingers of your right hand onto your left wrist (checking pulse)." },
+            { sign: "MEDICINE", title: "MEDICINE / TABLET", hands: "2-Hand", pose: "palm_grind", aliases: ["medicine", "tablet", "pill", "pills", "drug", "syrup"], desc: "Hold your left palm flat and rub/press your right thumb or knuckles gently onto the center." },
+            { sign: "HOSPITAL", title: "HOSPITAL / CLINIC", hands: "2-Hand", pose: "plus_cross", aliases: ["hospital", "clinic", "ward", "room", "emergency room"], desc: "Extend both index fingers and cross them together to form a '+' plus sign." },
+            { sign: "HELP", title: "HELP", hands: "2-Hand", pose: "fist_on_palm", aliases: ["help", "assist", "support", "aid"], desc: "Hold your left hand open and flat, and rest your closed right fist firmly on top of it." },
+            { sign: "TODAY", title: "TODAY / NOW", hands: "2-Hand", pose: "palms_down", aliases: ["today", "now", "right now", "currently"], desc: "Hold both open palms facing downward at chest level (or show 'Y' shape on both hands)." },
+            { sign: "TOMORROW", title: "TOMORROW", hands: "1-Hand", pose: "cheek_thumb", aliases: ["tomorrow", "next day", "later"], desc: "Touch your right thumb lightly near your cheek and rotate your hand forward." },
+            { sign: "YOU", title: "YOU", hands: "1-Hand", pose: "point_forward", aliases: ["you", "your"], desc: "Point your right index finger smoothly toward the person you are speaking with." },
+            { sign: "I", title: "I / ME", hands: "1-Hand", pose: "point_self", aliases: ["i", "me", "my", "myself"], desc: "Point your right index finger inward touching the center of your own chest." },
+            { sign: "WHERE", title: "WHERE", hands: "2-Hand", pose: "both_palms_up", aliases: ["where", "location", "place"], desc: "Raise both open hands side-by-side at chest level with palms facing UPWARD." },
+            { sign: "WHAT", title: "WHAT", hands: "1-Hand", pose: "one_palm_up", aliases: ["what", "which"], desc: "Hold one open hand at chest level with palm facing UPWARD." },
+            { sign: "WHEN", title: "WHEN", hands: "2-Hand", pose: "index_touch", aliases: ["when", "time"], desc: "Point both index fingers and touch their tips together horizontally." },
+            { sign: "WHY", title: "WHY", hands: "1-Hand", pose: "y_hand", aliases: ["why", "reason"], desc: "Extend thumb and pinky finger ('Y' hand) near your temple/chest." },
+            { sign: "HOW", title: "HOW", hands: "2-Hand", pose: "both_palms_up", aliases: ["how", "way"], desc: "Cup both hands and roll them outward toward palms-up." },
+            { sign: "NAME", title: "NAME", hands: "2-Hand", pose: "index_touch", aliases: ["name", "called"], desc: "Extend index and middle fingers on both hands and tap them together twice." },
+            { sign: "NICE", title: "NICE / WELCOME", hands: "2-Hand", pose: "palm_grind", aliases: ["nice", "welcome", "glad"], desc: "Slide your flat right palm gently forward across your flat left palm." },
+            { sign: "MEET", title: "MEET", hands: "2-Hand", pose: "index_touch", aliases: ["meet", "meeting", "see you"], desc: "Hold both index fingers upright and bring them together until knuckles touch." },
+            { sign: "EMERGENCY", title: "EMERGENCY", hands: "2-Hand", pose: "both_fists", aliases: ["emergency", "urgent", "danger", "alert"], desc: "Make two fists near upper chest and wave/shake them firmly." },
+            { sign: "SICK", title: "SICK / UNWELL", hands: "1-Hand", pose: "cheek_thumb", aliases: ["sick", "ill", "unwell", "feverish"], desc: "Touch your forehead or temple gently with extended index/middle fingers." },
+            { sign: "FEVER", title: "FEVER", hands: "1-Hand", pose: "forehead_hand", aliases: ["fever", "temperature", "hot"], desc: "Place the back of your open hand onto your forehead." },
+            { sign: "PAIN", title: "PAIN / HURT", hands: "2-Hand", pose: "index_touch", aliases: ["pain", "hurt", "hurting", "ache"], desc: "Point both index fingers toward each other near chest with a slight twist." },
+            { sign: "TIRED", title: "TIRED / REST", hands: "2-Hand", pose: "palms_down", aliases: ["tired", "rest", "exhausted", "sleepy"], desc: "Place both open hands gently on your chest and let shoulders droop slightly." },
+            { sign: "FOOD", title: "FOOD / EAT", hands: "1-Hand", pose: "chin_forward", aliases: ["food", "eat", "meal", "hungry", "breakfast", "lunch"], desc: "Pinch your right fingertips together and tap near your mouth." },
+            { sign: "WANT", title: "WANT", hands: "1-Hand", pose: "fist_pull", aliases: ["want", "desire", "wish"], desc: "Curve your fingers like a gentle claw and pull inward toward your chest." },
+            { sign: "NEED", title: "NEED / MUST", hands: "1-Hand", pose: "hook_index", aliases: ["need", "must", "necessary", "required"], desc: "Bend your right index finger into a hook and dip it downward once." },
+            { sign: "BAD", title: "NO / BAD", hands: "1-Hand", pose: "thumb_down", aliases: ["bad", "no", "wrong", "not good"], desc: "Make a fist with your right hand and point your THUMB straight DOWN." },
+            { sign: "HAPPY", title: "HAPPY", hands: "2-Hand", pose: "chest_palm", aliases: ["happy", "glad", "smile"], desc: "Brush both flat open palms upward gently over your chest." }
+        ];
+
+        const QUICK_REPLY_SIGNS = ["GOOD", "STOP", "WATER", "DOCTOR", "MEDICINE", "HOSPITAL", "HELP", "THANK YOU", "TODAY", "TOMORROW"];
+
+        let activeGuideItem = null;
+        let lastGlossCount = 0;
+        let lastGameScore = 0;
+
+        // Clean SVG gesture illustrations
+        function getPoseSvg(pose) {
+            const common = 'width="58" height="58" viewBox="0 0 64 64" fill="none" stroke="#1D4ED8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"';
+            if (pose === "thumb_up") return `<svg ${common}><path d="M22 30V52H44C47 52 49 49 49 46L52 34C52 30 49 28 45 28H35V16C35 12 31 10 29 13L22 30Z" fill="#DBEAFE"/><rect x="13" y="30" width="9" height="22" rx="2" fill="#93C5FD"/></svg>`;
+            if (pose === "thumb_down") return `<svg ${common}><path d="M22 34V12H44C47 12 49 15 49 18L52 30C52 34 49 36 45 36H35V48C35 52 31 54 29 51L22 34Z" fill="#FEE2E2" stroke="#DC2626"/><rect x="13" y="12" width="9" height="22" rx="2" fill="#FCA5A5" stroke="#DC2626"/></svg>`;
+            if (pose === "plus_cross") return `<svg ${common}><line x1="32" y1="12" x2="32" y2="52" stroke-width="5"/><line x1="12" y1="32" x2="52" y2="32" stroke-width="5"/><circle cx="32" cy="32" r="5" fill="#93C5FD"/></svg>`;
+            if (pose === "fist_on_palm") return `<svg ${common}><rect x="12" y="42" width="40" height="8" rx="4" fill="#93C5FD"/><rect x="20" y="20" width="24" height="20" rx="6" fill="#DBEAFE"/><path d="M26 20V28M32 20V28M38 20V28"/></svg>`;
+            if (pose === "point_forward") return `<svg ${common}><circle cx="32" cy="32" r="14" fill="#DBEAFE"/><path d="M32 10V26"/><path d="M26 16L32 10L38 16"/></svg>`;
+            if (pose === "point_self") return `<svg ${common}><circle cx="32" cy="20" r="8" fill="#DBEAFE"/><path d="M18 52C18 41 46 41 46 52"/><path d="M48 34L34 42"/><path d="M39 36L34 42L41 44"/></svg>`;
+            if (pose === "both_palms_up") return `<svg ${common}><path d="M10 38C10 44 26 44 26 38V24M38 38C38 44 54 44 54 38V24"/><path d="M18 16L18 28M14 20L18 16L22 20M46 16L46 28M42 20L46 16L50 20"/></svg>`;
+            if (pose === "palms_down") return `<svg ${common}><rect x="10" y="26" width="18" height="10" rx="4" fill="#DBEAFE"/><rect x="36" y="26" width="18" height="10" rx="4" fill="#DBEAFE"/><path d="M19 42V50M15 46L19 50L23 46M45 42V50M41 46L45 50L49 46"/></svg>`;
+            if (pose === "three_fingers") return `<svg ${common}><rect x="20" y="34" width="24" height="18" rx="6" fill="#DBEAFE"/><path d="M24 34V14M32 34V11M40 34V14"/></svg>`;
+            if (pose === "wrist_pulse") return `<svg ${common}><rect x="12" y="34" width="38" height="12" rx="5" fill="#DBEAFE"/><path d="M34 14L28 34M40 16L34 34"/></svg>`;
+            if (pose === "palm_grind") return `<svg ${common}><ellipse cx="32" cy="40" rx="20" ry="10" fill="#DBEAFE"/><circle cx="32" cy="30" r="7" fill="#93C5FD"/><path d="M24 22C29 18 35 18 40 22"/></svg>`;
+            if (pose === "index_touch") return `<svg ${common}><path d="M10 32H28M54 32H36" stroke-width="4"/><circle cx="32" cy="32" r="4" fill="#93C5FD"/></svg>`;
+            return `<svg ${common}><path d="M20 50V26C20 23 24 23 24 26V36M24 36V16C24 13 28 13 28 16V34M28 34V14C28 11 32 11 32 14V34M32 34V16C32 13 36 13 36 16V36M36 36V22C36 19 40 19 40 22V44C40 49 36 52 30 52H24C21 52 20 50 20 50Z" fill="#DBEAFE"/></svg>`;
         }
 
-        // Theme Toggle: Clinical Light <-> Accessible Dark
-        function toggleTheme() {
-            const html = document.documentElement;
-            const current = html.getAttribute('data-theme');
-            const next = current === 'clinical' ? 'dark' : 'clinical';
-            html.setAttribute('data-theme', next);
-            document.getElementById('themeToggleText').innerText = next === 'clinical' ? 'Clinical Light' : 'Dark Mode';
-            playChime(650);
+        function initQuickChips() {
+            const box = document.getElementById('quickReplyChips');
+            box.innerHTML = QUICK_REPLY_SIGNS.map(signName => {
+                const item = SIGN_LIBRARY.find(x => x.sign === signName);
+                const label = item ? item.title : signName;
+                return `<button class="quick-chip" id="qchip_${signName.replace(' ','_')}" onclick="selectReplySign('${signName}')">${label}</button>`;
+            }).join('');
+        }
+        initQuickChips();
+
+        function handleReplySearch(query) {
+            const q = query.trim().toLowerCase();
+            document.getElementById('clearSearchBtn').style.display = q ? 'block' : 'none';
+            const chipsBox = document.getElementById('quickReplyChips');
+
+            if (!q) {
+                initQuickChips();
+                return;
+            }
+
+            const matches = SIGN_LIBRARY.filter(item =>
+                item.sign.toLowerCase().includes(q) ||
+                item.title.toLowerCase().includes(q) ||
+                item.aliases.some(a => a.includes(q))
+            ).slice(0, 8);
+
+            if (matches.length === 0) {
+                chipsBox.innerHTML = `<span style="font-size:12px; color:var(--text-muted);">No matching sign found. Try: okay, wait, water, doctor, medicine, hospital, help, thank you.</span>`;
+                return;
+            }
+
+            chipsBox.innerHTML = matches.map(item =>
+                `<button class="quick-chip" id="qchip_${item.sign.replace(' ','_')}" onclick="selectReplySign('${item.sign}')">${item.title}</button>`
+            ).join('');
+
+            // Automatically preview exact alias match (e.g. typing "okay" immediately shows GOOD!)
+            const exact = matches.find(m => m.sign.toLowerCase() === q || m.aliases.includes(q));
+            if (exact) {
+                selectReplySign(exact.sign);
+            }
         }
 
-        // Real-Time Telemetry Polling Loop (120ms)
-        let lastGlossesCount = 0;
-        let lastTutorScore = 0;
+        async function selectReplySign(signName) {
+            const item = SIGN_LIBRARY.find(x => x.sign === signName);
+            if (!item) return;
+            activeGuideItem = item;
+
+            document.getElementById('guideSvgBox').innerHTML = getPoseSvg(item.pose);
+            document.getElementById('guideSignTitle').innerText = item.title;
+            document.getElementById('guideHandBadge').innerText = `${item.hands} Sign`;
+            document.getElementById('guideStepsText').innerText = item.desc;
+            document.getElementById('guidedReplyCard').classList.add('active');
+            document.getElementById('guidedReplyCard').classList.remove('verified');
+            document.getElementById('guideVerifyStatus').innerHTML = `<i class="fa-solid fa-camera"></i> Show this sign to the Deaf person (or hold in camera to verify)`;
+            document.getElementById('clearSearchBtn').style.display = 'block';
+
+            document.querySelectorAll('.quick-chip').forEach(el => el.classList.remove('selected'));
+            const activeChip = document.getElementById(`qchip_${item.sign.replace(' ','_')}`);
+            if (activeChip) activeChip.classList.add('selected');
+
+            await fetch('/api/set_reply_guide', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ sign: item.sign })
+            });
+        }
+
+        async function clearReplyGuide() {
+            activeGuideItem = null;
+            document.getElementById('replySearchInput').value = '';
+            document.getElementById('clearSearchBtn').style.display = 'none';
+            document.getElementById('guidedReplyCard').classList.remove('active', 'verified');
+            initQuickChips();
+            await fetch('/api/set_reply_guide', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ sign: '' })
+            });
+        }
+
+        async function markReplyShown() {
+            if (!activeGuideItem) return;
+            await fetch('/api/log_reply_sign', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ sign: activeGuideItem.sign, label: activeGuideItem.title })
+            });
+            clearReplyGuide();
+        }
 
         async function fetchTelemetry() {
             try {
                 const res = await fetch('/api/telemetry');
                 const data = await res.json();
-                renderTelemetry(data);
-            } catch (err) {
-                console.error("Telemetry fetch error:", err);
-            }
+                renderUI(data);
+            } catch (e) {}
         }
         setInterval(fetchTelemetry, 120);
 
-        function renderTelemetry(data) {
-            // Header Stats
-            document.getElementById('fpsBadgeText').innerText = `${data.fps} FPS`;
-            document.getElementById('modelToggleText').innerText = data.active_model;
-            document.getElementById('appModeText').innerText = data.mode === "TUTOR" ? "Tutor Training" : "Translate Mode";
+        function renderUI(data) {
+            document.getElementById('fpsText').innerText = `${data.fps || 0} FPS`;
+            document.getElementById('modelText').innerText = data.active_model || 'Random Forest';
 
-            // Camera Overlays
-            const activeSign = data.current_holding_sign !== "IDLE" ? data.current_holding_sign : (data.active_pred_sign || "IDLE");
-            document.getElementById('heroActiveSign').innerText = activeSign;
-            document.getElementById('confTag').innerText = `Conf: ${data.confidence || 0}%`;
+            const activeSign = (data.current_holding_sign && data.current_holding_sign !== 'IDLE')
+                ? data.current_holding_sign : (data.active_pred_sign || 'IDLE');
+            document.getElementById('activeSignText').innerText = activeSign;
+            document.getElementById('confText').innerText = `${data.confidence || 0}% confidence`;
 
-            const cooldownEl = document.getElementById('cooldownNotice');
-            cooldownEl.style.display = data.in_cooldown ? 'block' : 'none';
+            const handLabel = (data.has_left_hand && data.has_right_hand) ? "Two Hands Detected" :
+                              (data.has_left_hand ? "Left Hand Detected" :
+                              (data.has_right_hand ? "Right Hand Detected" : "No Hands in View"));
+            document.getElementById('handsTag').innerText = handLabel;
 
-            // Hand presence
-            const handPresence = (data.has_left_hand && data.has_right_hand) ? "Two Hands Active" :
-                                 (data.has_left_hand ? "Left Hand Active" : 
-                                 (data.has_right_hand ? "Right Hand Active" : "No Hands"));
-            document.getElementById('handPresenceTag').innerText = handPresence;
+            document.getElementById('holdBar').style.width = `${data.hold_pct || 0}%`;
+            document.getElementById('holdPct').innerText = `${data.hold_pct || 0}%`;
 
-            // Hold-to-Commit Progress Bar
-            document.getElementById('holdFillBar').style.width = `${data.hold_pct}%`;
-            document.getElementById('holdPctNum').innerText = `${data.hold_pct}%`;
+            // Mode UI toggle
+            const isGame = data.mode === "TUTOR";
+            document.getElementById('tabTranslate').classList.toggle('active', !isGame);
+            document.getElementById('tabGame').classList.toggle('active', isGame);
+            document.getElementById('gameCard').classList.toggle('active', isGame);
+            document.getElementById('replySearchPanel').style.display = isGame ? 'none' : 'flex';
 
-            // Committed Sign Sequence (Gloss Chips)
-            const tokensBox = document.getElementById('tokensContainer');
+            if (isGame && data.tutor) {
+                document.getElementById('gameTarget').innerText = `SIGN: "${data.tutor.target}"`;
+                document.getElementById('gameInstr').innerText = data.tutor.instruction;
+                document.getElementById('gameScore').innerText = `Score: ${data.tutor.score} pts`;
+            }
+
+            // Live verification for Reply Guide
+            if (activeGuideItem && data.reply_guide && data.reply_guide.sign === activeGuideItem.sign) {
+                const card = document.getElementById('guidedReplyCard');
+                const st = document.getElementById('guideVerifyStatus');
+                if (data.reply_guide.matched) {
+                    card.classList.add('verified');
+                    st.innerHTML = `<i class="fa-solid fa-circle-check"></i> Verified on Camera! You signed ${activeGuideItem.title} accurately.`;
+                }
+            }
+
+            // Gloss Chips
+            const glossList = document.getElementById('glossList');
             if (data.gloss_sequence && data.gloss_sequence.length > 0) {
-                let html = '';
-                data.gloss_sequence.forEach((gloss, idx) => {
-                    html += `<span class="gloss-token-pill">${gloss}</span>`;
-                    if (idx < data.gloss_sequence.length - 1) {
-                        html += `<i class="fa-solid fa-arrow-right token-separator"></i>`;
-                    }
-                });
-                tokensBox.innerHTML = html;
-
-                if (data.gloss_sequence.length > lastGlossesCount) {
-                    playChime(720);
-                }
-                lastGlossesCount = data.gloss_sequence.length;
+                glossList.innerHTML = data.gloss_sequence.map((g, i) =>
+                    `<span class="gloss-chip">${g}</span>` + (i < data.gloss_sequence.length - 1 ? `<i class="fa-solid fa-arrow-right" style="font-size:11px; color:var(--text-muted);"></i>` : '')
+                ).join('');
             } else {
-                tokensBox.innerHTML = `<span style="color: var(--text-muted); font-size: 13px;">Buffer empty. Form gestures steadily in front of the camera...</span>`;
-                lastGlossesCount = 0;
+                glossList.innerHTML = `<span style="color:var(--text-muted); font-size:13px;">Ready — sign in front of the camera to build a sentence.</span>`;
             }
 
-            // Synthesized Translations
-            document.getElementById('spokenEnglishText').innerText = `"${data.english_translation}"`;
-            const regBox = document.getElementById('spokenRegionalText');
-            if (data.regional_translation && data.current_lang !== "ENGLISH") {
-                regBox.style.display = 'block';
-                regBox.innerText = `"${data.regional_translation}"`;
+            // English + Pure Regional Script Output
+            document.getElementById('englishSentence').innerText = `"${data.english_translation}"`;
+            const regEl = document.getElementById('regionalSentence');
+            if (data.current_lang && data.current_lang !== 'ENGLISH' && data.regional_translation) {
+                regEl.style.display = 'block';
+                regEl.innerText = data.regional_translation;
             } else {
-                regBox.style.display = 'none';
+                regEl.style.display = 'none';
             }
-            document.getElementById('grammarRuleFootnote').innerText = `Rule: ${data.current_rule}`;
 
-            // Language Buttons Highlight
             ["ENGLISH", "HINDI", "TELUGU", "TAMIL"].forEach(l => {
-                const btn = document.getElementById(`btn_${l}`);
-                if (btn) {
-                    if (l === data.current_lang) btn.classList.add('active');
-                    else btn.classList.remove('active');
-                }
+                const btn = document.getElementById(`lang_${l}`);
+                if (btn) btn.classList.toggle('active', l === data.current_lang);
             });
 
-            // Hearing Speech Captions
-            document.getElementById('hearingCaptionsBubble').innerText = `"${data.hearing_text}"`;
-            const micBtn = document.getElementById('hearingMicBtn');
-            const micBtnText = document.getElementById('hearingMicBtnText');
-            if (data.is_listening) {
-                micBtn.classList.add('recording');
-                micBtnText.innerText = "Listening...";
-            } else {
-                micBtn.classList.remove('recording');
-                micBtnText.innerText = "Press to Speak";
-            }
+            // Voice captions
+            document.getElementById('hearingCaption').innerText = `"${data.hearing_text}"`;
+            const micBtn = document.getElementById('micBtn');
+            const micText = document.getElementById('micBtnText');
+            micBtn.classList.toggle('recording', !!data.is_listening);
+            micText.innerText = data.is_listening ? "Listening..." : "Press to Speak";
 
-            // Tutor Module Card
-            const tutorCard = document.getElementById('tutorHubCard');
-            if (data.mode === "TUTOR") {
-                tutorCard.classList.add('active');
-                document.getElementById('tutorTargetSign').innerText = `SIGN: "${data.tutor.target}"`;
-                document.getElementById('tutorInstructionStep').innerText = data.tutor.instruction;
-                document.getElementById('tutorScoreNum').innerText = `Score: ${data.tutor.score} pts`;
-
-                if (data.tutor.score > lastTutorScore) {
-                    playChime(880, 'triangle');
-                }
-                lastTutorScore = data.tutor.score;
-            } else {
-                tutorCard.classList.remove('active');
-            }
-
-            // Dialogue Timeline Chat
+            // Conversation Log
             if (data.recent_log && data.recent_log.length > 0) {
-                const chatBox = document.getElementById('chatThreadBox');
-                let chatHtml = '';
-                data.recent_log.forEach(item => {
-                    const isSigner = item.speaker === "DEAF SIGNER";
-                    chatHtml += `
-                        <div class="chat-msg-row ${isSigner ? 'signer' : 'hearing'}">
-                            <span class="msg-meta-author">[${item.speaker}] ${item.time}</span>
-                            <div class="msg-bubble">${item.text}</div>
-                        </div>
-                    `;
-                });
-                chatBox.innerHTML = chatHtml;
+                const chatBox = document.getElementById('chatHistory');
+                chatBox.innerHTML = data.recent_log.map(item => {
+                    const isDeaf = item.speaker === "DEAF SIGNER";
+                    return `<div class="chat-item ${isDeaf ? 'deaf' : 'staff'}">
+                        <strong>${item.speaker} · ${item.time}</strong>
+                        ${item.text}
+                    </div>`;
+                }).join('');
             }
         }
 
-        // Action Handlers
-        async function triggerSpeechVoice() {
-            playChime(500);
-            await fetch('/api/speak', { method: 'POST' });
+        async function switchMode(targetMode) {
+            const res = await fetch('/api/set_mode', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ mode: targetMode })
+            });
+            if (targetMode === 'TUTOR') clearReplyGuide();
         }
 
-        async function triggerHearingMic() {
-            playChime(620);
-            await fetch('/api/listen', { method: 'POST' });
-        }
-
-        async function undoLastSign() {
-            playChime(420);
-            await fetch('/api/undo', { method: 'POST' });
-        }
-
-        async function clearSentenceBuffer() {
-            playChime(320);
-            await fetch('/api/clear', { method: 'POST' });
-        }
-
-        async function toggleAppMode() {
-            playChime(750);
-            await fetch('/api/toggle_mode', { method: 'POST' });
-        }
-
-        async function toggleClassifierModel() {
-            playChime(700);
-            await fetch('/api/toggle_model', { method: 'POST' });
-        }
-
-        async function toggleSkeletonOverlay() {
-            playChime(580);
-            const res = await fetch('/api/toggle_landmarks', { method: 'POST' });
-            const data = await res.json();
-            document.getElementById('skelToggleText').innerText = `Skeleton: ${data.landmarks ? 'ON' : 'OFF'}`;
-        }
-
-        async function chooseLanguage(langCode) {
-            playChime(680);
+        async function setLanguage(lang) {
             await fetch('/api/set_language', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ lang: langCode })
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ lang })
             });
         }
 
-        function downloadVisitTranscript() {
-            playChime(820);
-            window.location.href = '/api/download_log';
+        async function speakNow() { await fetch('/api/speak', { method: 'POST' }); }
+        async function startVoiceReply() { await fetch('/api/listen', { method: 'POST' }); }
+        async function undoSign() { await fetch('/api/undo', { method: 'POST' }); }
+        async function clearSigns() { await fetch('/api/clear', { method: 'POST' }); }
+        async function toggleModel() { await fetch('/api/toggle_model', { method: 'POST' }); }
+        async function toggleSkeleton() {
+            const res = await fetch('/api/toggle_landmarks', { method: 'POST' });
+            const d = await res.json();
+            document.getElementById('skelText').innerText = `Skeleton: ${d.landmarks ? 'ON' : 'OFF'}`;
         }
+        function downloadLog() { window.location.href = '/api/download_log'; }
 
-        // 32-Class ISL Clinical Dictionary (Synced with classes.json)
-        const DICTIONARY_ITEMS = [
-            { name: "HELP", tag: "2-Hand · Contact", desc: "Rest right fist on top of flat left palm. Core emergency sign." },
-            { name: "HOSPITAL", tag: "2-Hand · Precision", desc: "Cross extended index fingers into a plus sign (+)." },
-            { name: "DOCTOR", tag: "2-Hand · Relational", desc: "Tap right index & middle fingers onto left wrist (checking pulse)." },
-            { name: "EMERGENCY", tag: "2-Hand · Urgent", desc: "Wave both fists/hands rapidly across upper chest." },
-            { name: "FEVER", tag: "1-Hand · Forehead", desc: "Place back of open right hand onto forehead." },
-            { name: "SICK", tag: "1-Hand · Temple", desc: "Touch forehead / temple with extended index finger." },
-            { name: "PAIN", tag: "2-Hand · Motion", desc: "Point both index fingers toward each other near chest." },
-            { name: "TIRED", tag: "2-Hand · Posture", desc: "Both curved hands drooping downward on chest." },
-            { name: "MEDICINE", tag: "2-Hand · Contact", desc: "Rub right thumb in circular grinding motion across flat left palm." },
-            { name: "YOU", tag: "1-Hand · Forward", desc: "Point right index finger directly forward toward camera." },
-            { name: "I", tag: "1-Hand · Inward", desc: "Point right index finger inward touching center of chest." },
-            { name: "NAME", tag: "2-Hand · Tap", desc: "Tap extended index and middle fingers together." },
-            { name: "NICE", tag: "2-Hand · Slide", desc: "Slide flat right palm smoothly over flat left palm." },
-            { name: "MEET", tag: "2-Hand · Interaction", desc: "Bring both upright index fingers together until knuckles touch." },
-            { name: "WHERE", tag: "2-Hand · Spatial", desc: "Raise both open hands side-by-side with palms facing upward." },
-            { name: "WHAT", tag: "1-Hand · Query", desc: "Open single hand facing up at chest level." },
-            { name: "WHEN", tag: "2-Hand · Query", desc: "Touch left and right index fingertips together horizontally." },
-            { name: "WHY", tag: "1-Hand · Y-Hand", desc: "Form 'Y' hand (thumb + pinky extended) near temple/chest." },
-            { name: "HOW", tag: "2-Hand · Method", desc: "Roll both curved hands upward/forward side-by-side." },
-            { name: "GOOD", tag: "1-Hand · Approval", desc: "Clear upright thumbs-up at chest level." },
-            { name: "BAD", tag: "1-Hand · Disapproval", desc: "Thumbs-down gesture at chest level." },
-            { name: "HAPPY", tag: "2-Hand · Emotion", desc: "Brush both flat palms upward on chest." },
-            { name: "WATER", tag: "1-Hand · Survival", desc: "Raise 3 middle fingers ('W' shape) near chin." },
-            { name: "FOOD", tag: "1-Hand · Daily", desc: "Bring pinched fingers toward mouth/lips." },
-            { name: "WANT", tag: "1-Hand · Desire", desc: "Curled fist/claw hand pulling inward at chest." },
-            { name: "NEED", tag: "1-Hand · Request", desc: "Bent index finger hooked downward." },
-            { name: "PLEASE", tag: "1-Hand · Courtesy", desc: "Place flat open palm centered over chest." },
-            { name: "THANK YOU", tag: "1-Hand · Politeness", desc: "Touch flat hand to chin and move forward smoothly." },
-            { name: "TODAY", tag: "2-Hand · Temporal", desc: "Both 'Y' hands OR both open palms facing downward." },
-            { name: "TOMORROW", tag: "1-Hand · Forward", desc: "Touch thumb to cheek and rotate forward." },
-            { name: "STOP", tag: "1-Hand · Command", desc: "Hold vertical open palm upright facing outward." }
-        ];
-
-        function openDictionaryModal() {
-            playChime(600);
-            const grid = document.getElementById('dictGridContainer');
-            let html = '';
-            DICTIONARY_ITEMS.forEach(s => {
-                html += `
-                    <div class="dict-sign-box">
-                        <span class="dict-tag">${s.tag}</span>
-                        <div class="dict-word">${s.name}</div>
-                        <div class="dict-how">${s.desc}</div>
-                    </div>
-                `;
-            });
-            grid.innerHTML = html;
+        function openDictionary() {
+            const grid = document.getElementById('dictGrid');
+            grid.innerHTML = SIGN_LIBRARY.map(s => `
+                <div class="dict-item" onclick="selectReplySign('${s.sign}'); closeDictionary(); switchMode('TRANSLATE');">
+                    <div style="font-size:11px; font-weight:700; color:var(--blue);">${s.hands}</div>
+                    <div style="font-size:15px; font-weight:800; color:var(--text-dark); margin:2px 0;">${s.title}</div>
+                    <div style="font-size:12.5px; color:var(--text-body);">${s.desc}</div>
+                </div>
+            `).join('');
             document.getElementById('dictModal').style.display = 'flex';
         }
-
-        function closeDictionaryModal() {
-            document.getElementById('dictModal').style.display = 'none';
-        }
-
-        function closeModalOnBackdrop(e) {
-            if (e.target.id === 'dictModal') {
-                closeDictionaryModal();
-            }
-        }
+        function closeDictionary() { document.getElementById('dictModal').style.display = 'none'; }
     </script>
 </body>
 </html>
 """
 
-# ----------------- FLASK ENDPOINTS -----------------
 
 @app.route('/')
 def index():
     return render_template_string(HTML_PAGE)
 
+
 @app.route('/video_feed')
 def video_feed():
-    return Response(generate_mjpeg(),
-                    mimetype='multipart/x-mixed-replace; boundary=frame')
+    return Response(generate_mjpeg(), mimetype='multipart/x-mixed-replace; boundary=frame')
+
 
 @app.route('/api/telemetry')
 def api_telemetry():
-    global dashboard
     if dashboard is None:
         return jsonify({})
     return jsonify(dashboard.get_telemetry())
 
+
 @app.route('/api/speak', methods=['POST'])
 def api_speak():
-    global dashboard
     if dashboard:
         dashboard.speak_current()
     return jsonify({"status": "ok"})
 
+
 @app.route('/api/listen', methods=['POST'])
 def api_listen():
-    global dashboard
     if dashboard:
         dashboard.start_listening_to_hearing()
     return jsonify({"status": "ok"})
 
+
 @app.route('/api/clear', methods=['POST'])
 def api_clear():
-    global dashboard
     if dashboard:
         dashboard.reset_sentence()
     return jsonify({"status": "ok"})
 
+
 @app.route('/api/undo', methods=['POST'])
 def api_undo():
-    global dashboard
     if dashboard:
         dashboard.undo_last_sign()
     return jsonify({"status": "ok"})
 
+
 @app.route('/api/toggle_model', methods=['POST'])
 def api_toggle_model():
-    global dashboard
     if dashboard:
         dashboard.toggle_model()
     return jsonify({"status": "ok", "model": dashboard.active_model_name})
 
+
+@app.route('/api/set_mode', methods=['POST'])
+def api_set_mode():
+    data = request.get_json() or {}
+    target = (data.get("mode") or "TRANSLATE").upper()
+    if dashboard and target in ("TRANSLATE", "TUTOR") and dashboard.mode != target:
+        dashboard.toggle_mode()
+    return jsonify({"status": "ok", "mode": dashboard.mode if dashboard else target})
+
+
 @app.route('/api/toggle_mode', methods=['POST'])
 def api_toggle_mode():
-    global dashboard
     if dashboard:
         dashboard.toggle_mode()
     return jsonify({"status": "ok", "mode": dashboard.mode})
 
+
 @app.route('/api/toggle_landmarks', methods=['POST'])
 def api_toggle_landmarks():
-    global dashboard
     if dashboard:
         dashboard.show_landmarks = not dashboard.show_landmarks
     return jsonify({"status": "ok", "landmarks": dashboard.show_landmarks})
 
+
 @app.route('/api/set_language', methods=['POST'])
 def api_set_language():
-    global dashboard
     data = request.get_json() or {}
     lang = data.get("lang", "ENGLISH")
     if dashboard:
         dashboard.set_language(lang)
     return jsonify({"status": "ok", "language": dashboard.current_lang})
 
+
+@app.route('/api/set_reply_guide', methods=['POST'])
+def api_set_reply_guide():
+    data = request.get_json() or {}
+    sign = data.get("sign", "")
+    if dashboard:
+        dashboard.set_reply_guide(sign)
+    return jsonify({"status": "ok", "sign": dashboard.reply_guide_sign if dashboard else ""})
+
+
+@app.route('/api/log_reply_sign', methods=['POST'])
+def api_log_reply_sign():
+    data = request.get_json() or {}
+    sign = data.get("sign", "")
+    label = data.get("label", sign)
+    if dashboard and sign:
+        dashboard.log_reply_sign(sign, label)
+    return jsonify({"status": "ok"})
+
+
 @app.route('/api/download_log')
 def api_download_log():
-    global dashboard
     if dashboard:
         dashboard.export_session_log()
     log_path = os.path.abspath("SignBridge_Session_Log.txt")
@@ -1569,30 +1556,29 @@ def api_download_log():
         return send_file(log_path, as_attachment=True, download_name="SignBridge_Consultation_Record.txt")
     return "Log file not generated yet", 404
 
+
 def launch_web_studio(port=5000):
     global dashboard, is_running
     dashboard = SignBridgeDashboard()
 
-    # Start camera worker thread
-    cam_thread = threading.Thread(target=camera_stream_worker, daemon=True)
-    cam_thread.start()
+    threading.Thread(target=camera_stream_worker, daemon=True).start()
 
-    # Auto-open browser after 1.5 seconds
     def open_browser():
-        time.sleep(1.5)
+        time.sleep(1.4)
         webbrowser.open(f"http://127.0.0.1:{port}")
-    
+
     threading.Thread(target=open_browser, daemon=True).start()
 
-    print("\n" + "="*70)
-    print("  SignBridge v3.5: Assistive Communication Terminal Online")
+    print("\n" + "=" * 70)
+    print("  SignBridge v4.0: Two-Way ISL Communication App Online")
     print(f"  Live URL: http://127.0.0.1:{port}")
-    print("="*70 + "\n")
+    print("=" * 70 + "\n")
 
     try:
         app.run(host='0.0.0.0', port=port, debug=False, threaded=True)
     finally:
         is_running = False
+
 
 if __name__ == "__main__":
     launch_web_studio()

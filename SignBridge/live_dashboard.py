@@ -111,9 +111,14 @@ class SignBridgeDashboard:
         self.recent_two_hands_until = 0.0
 
         # Hearing Person Subtitles State (Direction 2: Hearing -> Deaf)
-        self.hearing_text = "Press [R] to listen to hearing person's reply"
+        self.hearing_text = "Press [R] or click 'Press to Speak' to reply with voice captions"
         self.hearing_time = 0.0
         self.is_listening = False
+
+        # Hearing Person -> Deaf ISL Reply Guide (Live Search & Check Sign)
+        self.reply_guide_sign = None
+        self.reply_guide_matched = False
+        self.reply_guide_match_time = 0.0
 
         # Session Transcript & Triage Export
         self.session_log = []
@@ -132,6 +137,23 @@ class SignBridgeDashboard:
         self.prev_time = time.time()
         self.fps = 0.0
         self.top5_predictions = []
+
+    def set_reply_guide(self, sign_name: str):
+        """Sets or clears the specific ISL reply sign the hearing person wants to learn & show back."""
+        clean = (sign_name or "").strip().upper()
+        self.reply_guide_sign = clean if clean else None
+        self.reply_guide_matched = False
+        self.reply_guide_match_time = 0.0
+
+    def log_reply_sign(self, sign_name: str, label: str = ""):
+        """Logs a guided ISL reply performed by the hearing person to the conversation history."""
+        ts = datetime.now().strftime("%H:%M:%S")
+        shown = label or sign_name
+        self.session_log.append({
+            "time": ts,
+            "speaker": "HEARING PERSON (ISL REPLY)",
+            "text": f"Signed '{shown}' ({sign_name}) back to Deaf signer"
+        })
 
     def set_language(self, lang_name: str):
         lang_name = lang_name.upper().strip()
@@ -185,7 +207,11 @@ class SignBridgeDashboard:
                 "score": self.tutor_score,
                 "is_success": (now - self.tutor_success_time) < 1.5
             },
-            "recent_log": self.session_log[-6:] if self.session_log else []
+            "reply_guide": {
+                "sign": self.reply_guide_sign or "",
+                "matched": self.reply_guide_matched or ((now - self.reply_guide_match_time) < 2.5),
+            },
+            "recent_log": self.session_log[-8:] if self.session_log else []
         }
 
     def toggle_model(self):
@@ -280,7 +306,9 @@ class SignBridgeDashboard:
     def _update_translations(self):
         if self.gloss_sequence:
             self.english_translation, self.current_rule = self.grammar_engine.translate(self.gloss_sequence)
-            self.regional_translation = self.grammar_engine.get_regional_translation(self.english_translation, self.current_lang)
+            self.regional_translation = self.grammar_engine.get_regional_translation(
+                self.english_translation, self.current_lang, gloss_tokens=self.gloss_sequence
+            )
         else:
             self.english_translation = "Ready. Begin signing..."
             self.regional_translation = ""
@@ -446,12 +474,19 @@ class SignBridgeDashboard:
                             self.hold_start_time = 0.0
                             self.sign_hold_frames = 0
                     else:
-                        # Translate Mode Commit
-                        if not self.gloss_sequence or self.gloss_sequence[-1] != committed_sign:
-                            self.gloss_sequence.append(committed_sign)
-                            self._update_translations()
-                            self.last_sign_time = curr_time
-                            self.has_spoken_current = False
+                        # If Hearing person has Reply ISL Guide open, verify their practice sign without polluting Deaf stream
+                        if self.reply_guide_sign:
+                            if committed_sign == self.reply_guide_sign:
+                                self.reply_guide_matched = True
+                                self.reply_guide_match_time = curr_time
+                                self.tts.speak(f"Verified sign {self.reply_guide_sign.lower()}.")
+                        else:
+                            # Normal Translate Mode Commit (Deaf -> Hearing)
+                            if not self.gloss_sequence or self.gloss_sequence[-1] != committed_sign:
+                                self.gloss_sequence.append(committed_sign)
+                                self._update_translations()
+                                self.last_sign_time = curr_time
+                                self.has_spoken_current = False
 
                         self.locked_sign = committed_sign
                         self.locked_display_time = curr_time
