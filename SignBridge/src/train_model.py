@@ -1,8 +1,8 @@
 """
-SignBridge Fast & Rigorous Machine Learning Training & Evaluation Pipeline (v3.0)
+SignBridge Fast & Rigorous Machine Learning Training & Evaluation Pipeline (v4.4)
 Trains Random Forest, SVM (RBF), and MLP classifiers with Stratified Cross Validation.
 Generates academic evaluation metrics and presentation-ready figures:
-- Confusion Matrix Heatmap (32 classes)
+- Confusion Matrix Heatmap (36 classes)
 - PCA 2D Sign Clusters Plot
 - Random Forest Feature Importance Ranking (Top 15 out of 89 features)
 - Model Performance Comparison Chart

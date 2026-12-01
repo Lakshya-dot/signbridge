@@ -1,10 +1,10 @@
 """
-SignBridge v4.2 - Clean White Two-Way Sign Language Communicator
+SignBridge v4.4 - Clean White Two-Way Sign Language Communicator
 Designed for Hospitals, Police Stations, Bus Stations & ISL Education.
 
 Features:
 - Clean pure-white accessible UI
-- Live ML Classifier Telemetry comparing Random Forest (150 Trees) vs SVM (RBF Kernel)
+- Live ML Classifier Telemetry comparing Random Forest (220 Trees) vs SVM (RBF Kernel, C=18)
 - Kinematic Velocity Gate + 0.85s Hold Bar + 1.20s Cooldown Time Gap between signs
 - Pure native script translations (Hindi, Telugu, Tamil) with zero English transliteration
 - Bidirectional "Reply in Sign Language" Search Bar with real ISL GIFs, hand-pose photos,
@@ -563,7 +563,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <!-- Live ML Classifier Telemetry (Shows Random Forest vs SVM RBF live) -->
             <div class="ml-telemetry-box">
                 <div class="ml-head">
-                    <span><strong id="mlDescText">Random Forest (150 Trees · Gini Split · 98.5% Test Acc)</strong></span>
+                    <span><strong id="mlDescText">Random Forest (220 Trees · Gini Split · 98.3% Test Acc · ~1.5ms)</strong></span>
                     <button class="clean-btn" style="padding:2px 8px; font-size:11px;" onclick="toggleModel()">
                         Switch to <span id="otherModelName">SVM (RBF)</span>
                     </button>
@@ -1396,7 +1396,7 @@ def launch_web_studio(port=5000):
     threading.Thread(target=open_browser, daemon=True).start()
 
     print("\n" + "=" * 70)
-    print("  SignBridge v4.2: Two-Way ISL Communication App Online")
+    print("  SignBridge v4.4: Two-Way ISL Communication App Online")
     print(f"  Live URL: http://127.0.0.1:{port}")
     print("=" * 70 + "\n")
 

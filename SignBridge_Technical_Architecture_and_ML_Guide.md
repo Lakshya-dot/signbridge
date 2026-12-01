@@ -155,3 +155,56 @@ Evaluated via `SignBridge/src/train_model.py` on **9,360 stratified samples (80/
   A: Random Forest partitions the 89-D space via orthogonal splits (`220` bagged trees, forgiving natural variation), whereas SVM uses an RBF kernel hyperplane (`C=18.0`) in Z-score standardized space (`StandardScaler`), yielding sharper margin boundaries on close directional/contact pairs and different live Top-3 probabilities.
 * **Q: How does SignBridge prevent accidental spam signs while raising/lowering hands?**  
   A: Four guards work together: (1) Wrist velocity gate rejects fast moving hands (`speed > 0.028`), (2) 5-frame majority filter requires `>= 3/5` matching predictions (`>= 62%` confidence), (3) `0.85s` continuous hold bar confirms intent, and (4) `1.20s` post-commit cooldown blocks lowering/transition artifacts.
+
+---
+
+## 8. End-to-End Pipeline & Web Studio API Reference
+
+```text
+[Webcam 30 FPS] -> Mirror Flip -> Downscale 480x270 (Hand) + 320x180 every 6th frame (Pose)
+       │
+       ▼
+[LandmarkExtractor (RunningMode.VIDEO)] -> Left Hand (21x3), Right Hand (21x3), Nose/Shoulders (3x3)
+       │
+       ▼
+[FeatureEngine.extract_full_features] -> StandardScaler -> 89-D Invariant Vector x ∈ R^89
+       │
+       ├──► Primary Classifier (Random Forest 220 Trees ~1.5ms  OR  SVM RBF C=18.0 ~0.8–4.4ms)
+       ├──► Secondary Corroborator (Cross-model agreement bonus +0.08)
+       └──► Anatomical Disambiguator (Close pairs: I/YOU, STOP/WHAT, HOSPITAL/WHEN)
+       │
+       ▼
+[Motion Gate (speed <= 0.028) -> 5-Frame Majority (>= 3/5) -> 0.85s Hold -> 1.20s Cooldown]
+       │
+       ▼
+[ISLGrammarEngine (SOV -> SVO)] -> English + Native Hindi / Telugu / Tamil -> gTTS MP3 Speak Aloud
+```
+
+| Endpoint | Method | Responsibility |
+| :--- | :---: | :--- |
+| `/` | `GET` | Serves the responsive Pure-White Bidirectional Studio HTML/JS UI. |
+| `/video_feed` | `GET` | Streams `multipart/x-mixed-replace` JPEG frames with skeletal overlays at `960x540`. |
+| `/api/telemetry` | `GET` | Returns real-time FPS, active model & Top-5 probabilities, hold/cooldown state, glosses, translations, and recent dialogue log. |
+| `/api/toggle_model` | `POST` | Switches inference live between `Random Forest` and `SVM (RBF)`. |
+| `/api/set_language` | `POST` | Sets active output script (`ENGLISH`, `HINDI`, `TELUGU`, `TAMIL`). |
+| `/api/speak` & `/api/tts_audio` | `POST`/`GET` | Synthesizes cached MP3 voice in the selected language via `gTTS` (with Web Speech fallback). |
+| `/api/listen` | `POST` | Triggers background microphone `SpeechRecognition` for Hearing -> Deaf captions. |
+| `/api/set_reply_guide` & `/api/log_reply_sign` | `POST` | Displays guided ISL reply diagrams (`poses/*.png`), checks camera verification, and logs clerk replies. |
+| `/api/save_named_log`, `/api/list_saved_logs`, `/api/download_saved` | `GET` | Saves/lists/downloads custom-named timestamped `.txt` dialogue records under `saved_conversations/`. |
+
+---
+
+## 9. Tuned Runtime Constants & Presentation Assets
+
+| Parameter | Value | Module | Engineering Rationale |
+| :--- | :---: | :--- | :--- |
+| `confidence_threshold` (`tau`) | `0.62` | `live_dashboard.py` | Filters out low-confidence ambiguous frames before temporal buffering. |
+| `hold_duration` | `0.85 s` | `live_dashboard.py` | Long enough to prevent accidental commits, fast enough for fluid live conversation. |
+| `cooldown_duration` | `1.20 s` | `live_dashboard.py` | Clean refractory window to lower/reshape hands into the next gesture. |
+| `max_steady_speed` | `0.028` | `live_dashboard.py` | Normalized wrist displacement gate blocking transition blur (`MOVING`). |
+| `frame_buffer` | `5 frames (>=3)` | `live_dashboard.py` | Majority vote filter eliminating 1-frame MediaPipe jitter. |
+| `samples_per_class` | `260` (`9,360` total) | `synthetic_data.py` | Balanced across `36` classes with `50/50` mirrored Left/Right 1-hand samples. |
+
+* **Ready-to-Embed PPT Figures (`SignBridge/results/`):** `model_comparison.png`, `confusion_matrix.png`, `feature_importance.png`, `pca_clusters.png`.
+* **Ready-to-Embed Hand Pose Visuals (`SignBridge/static/sign_media/`):** `poses/*.png` (`35` diagrams), `gifs/*.gif`, and `isl_alphabet_chart.png`.
+
