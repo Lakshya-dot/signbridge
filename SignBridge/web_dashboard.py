@@ -19,6 +19,7 @@ import sys
 import time
 import threading
 import cv2
+import numpy as np
 import webbrowser
 from functools import lru_cache
 from flask import Flask, Response, jsonify, request, send_file, render_template_string
@@ -38,59 +39,107 @@ frame_seq_id = 0
 is_running = True
 
 
+def _publish_status_frame(title: str, subtitle: str = ""):
+    global current_frame_bytes, frame_seq_id
+    canvas = np.full((540, 960, 3), (248, 250, 252), dtype=np.uint8)
+    cv2.putText(canvas, title, (250, 255), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (15, 118, 110), 2, cv2.LINE_AA)
+    if subtitle:
+        cv2.putText(canvas, subtitle, (220, 300), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (71, 85, 105), 1, cv2.LINE_AA)
+    ok, buf = cv2.imencode('.jpg', canvas, [cv2.IMWRITE_JPEG_QUALITY, 82])
+    if ok:
+        with frame_cond:
+            current_frame_bytes = buf.tobytes()
+            frame_seq_id += 1
+            frame_cond.notify_all()
+
+
+def _open_camera():
+    candidates = [(0,), (0, cv2.CAP_DSHOW), (1,), (1, cv2.CAP_DSHOW)]
+    for args in candidates:
+        c = cv2.VideoCapture(*args)
+        if c.isOpened():
+            c.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            c.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+            c.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+            c.set(cv2.CAP_PROP_FPS, 30)
+            ret, frm = c.read()
+            if ret and frm is not None:
+                return c
+        c.release()
+    return None
+
+
 def camera_stream_worker():
     global current_frame_bytes, frame_seq_id, is_running, dashboard
-    cap = cv2.VideoCapture(0)
-    if not cap.isOpened():
-        print("[SignBridge Web] Error: Camera 0 could not be opened.")
-        return
+    _publish_status_frame("Starting Camera...", "Please wait 2 seconds")
 
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-    cap.set(cv2.CAP_PROP_FPS, 30)
+    while is_running:
+        cap = _open_camera()
+        if cap is None:
+            print("[SignBridge Web] Warning: Camera unavailable, retrying in 1.5s...")
+            _publish_status_frame("Waiting for Webcam...", "Close other apps using camera; retrying")
+            time.sleep(1.5)
+            continue
 
-    latest_raw = {"frame": None, "seq": 0}
-    raw_cond = threading.Condition()
+        latest_raw = {"frame": None, "seq": 0}
+        raw_cond = threading.Condition()
+        grab_state = {"alive": True, "last_ok": time.time()}
 
-    def _grab_loop():
-        while is_running and cap.isOpened():
-            ret, frm = cap.read()
+        def _grab_loop(capture, state):
+            fail_count = 0
+            while is_running and state["alive"] and capture.isOpened():
+                ret, frm = capture.read()
+                if ret and frm is not None:
+                    fail_count = 0
+                    state["last_ok"] = time.time()
+                    with raw_cond:
+                        latest_raw["frame"] = frm
+                        latest_raw["seq"] += 1
+                        raw_cond.notify()
+                else:
+                    fail_count += 1
+                    if fail_count >= 25:
+                        state["alive"] = False
+                        break
+                    time.sleep(0.015)
+
+        threading.Thread(target=_grab_loop, args=(cap, grab_state), daemon=True).start()
+        print("[SignBridge Web] High-FPS white-theme communication studio started.")
+        last_grabbed_seq = 0
+
+        while is_running and grab_state["alive"] and cap.isOpened():
+            with raw_cond:
+                if latest_raw["seq"] == last_grabbed_seq:
+                    raw_cond.wait(timeout=0.1)
+                if latest_raw["seq"] == last_grabbed_seq or latest_raw["frame"] is None:
+                    # Watchdog: if camera hangs (e.g. Windows sleep/wake) for >3.5s, reconnect cleanly
+                    if (time.time() - grab_state["last_ok"]) > 3.5:
+                        print("[SignBridge Web] Camera feed stalled (>3.5s); reconnecting...")
+                        grab_state["alive"] = False
+                        break
+                    continue
+                frame = latest_raw["frame"]
+                last_grabbed_seq = latest_raw["seq"]
+
+            frame = cv2.flip(frame, 1)
+            annotated = dashboard.process_frame(frame, render_opencv_hud=False)
+
+            if annotated.shape[1] > 960:
+                annotated = cv2.resize(annotated, (960, 540), interpolation=cv2.INTER_AREA)
+
+            ret, buffer = cv2.imencode('.jpg', annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
             if ret:
-                with raw_cond:
-                    latest_raw["frame"] = frm
-                    latest_raw["seq"] += 1
-                    raw_cond.notify()
-            else:
-                time.sleep(0.01)
+                with frame_cond:
+                    current_frame_bytes = buffer.tobytes()
+                    frame_seq_id += 1
+                    frame_cond.notify_all()
 
-    threading.Thread(target=_grab_loop, daemon=True).start()
-    print("[SignBridge Web] High-FPS white-theme communication studio started.")
-    last_grabbed_seq = 0
+        grab_state["alive"] = False
+        cap.release()
+        if is_running:
+            _publish_status_frame("Reconnecting Webcam...", "Restoring live video feed")
+            time.sleep(0.4)
 
-    while is_running and cap.isOpened():
-        with raw_cond:
-            if latest_raw["seq"] == last_grabbed_seq:
-                raw_cond.wait(timeout=0.1)
-            if latest_raw["seq"] == last_grabbed_seq or latest_raw["frame"] is None:
-                continue
-            frame = latest_raw["frame"]
-            last_grabbed_seq = latest_raw["seq"]
-
-        frame = cv2.flip(frame, 1)
-        annotated = dashboard.process_frame(frame, render_opencv_hud=False)
-
-        if annotated.shape[1] > 960:
-            annotated = cv2.resize(annotated, (960, 540), interpolation=cv2.INTER_AREA)
-
-        ret, buffer = cv2.imencode('.jpg', annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
-        if ret:
-            with frame_cond:
-                current_frame_bytes = buffer.tobytes()
-                frame_seq_id += 1
-                frame_cond.notify_all()
-
-    cap.release()
     print("[SignBridge Web] Camera stream closed.")
 
 
@@ -542,7 +591,7 @@ HTML_PAGE = """<!DOCTYPE html>
             </div>
 
             <div class="camera-box">
-                <img src="/video_feed" alt="Live Camera Feed">
+                <img id="liveCamImg" src="/video_feed" alt="Live Camera Feed" onerror="setTimeout(() => { this.src = '/video_feed?r=' + Date.now(); }, 1000);">
                 <div class="cam-badge-top">
                     <div class="cam-sign-pill">
                         Active Sign: <span id="activeSignText">IDLE</span>
